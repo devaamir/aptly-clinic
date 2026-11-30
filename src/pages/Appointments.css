@@ -767,6 +767,135 @@
   background: var(--color-accentHover);
 }
 
+.sch-confirm-actions {
+  display: flex;
+  gap: 12px;
+}
+
+.sch-confirm-actions > button {
+  flex: 1;
+}
+
+.sch-confirm-btn {
+  padding: 12px;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  font-family: "Manrope", sans-serif;
+  cursor: pointer;
+}
+
+.sch-confirm-btn--secondary {
+  background: #fff;
+  color: var(--color-accent);
+  border: 1px solid var(--color-accent);
+}
+
+.sch-confirm-btn--secondary:hover:not(:disabled) {
+  background: #f3f7ff;
+}
+
+.sch-confirm-print-group {
+  display: flex;
+  gap: 6px;
+}
+
+.sch-confirm-print-group > button:first-child {
+  flex: 1;
+}
+
+.sch-confirm-gear {
+  padding: 12px 14px;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.sch-confirm-gear.active {
+  background: #eef3ff;
+}
+
+/* Prescription print settings (inside the booking confirmation) */
+.prn-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid #e2e4e9;
+  border-radius: 10px;
+  background: #f7f7f8;
+  font-family: "Manrope", sans-serif;
+}
+
+.prn-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.prn-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #636a79;
+}
+
+.prn-pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #636a79;
+}
+
+.prn-input {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #e2e4e9;
+  border-radius: 6px;
+  background: #fff;
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.prn-pair .prn-input {
+  width: 72px;
+}
+
+.prn-fields {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.prn-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #1f2430;
+  cursor: pointer;
+}
+
+.prn-reset {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-accent);
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.sch-confirm-btn:disabled {
+  color: #a0a5b1;
+  border-color: #e2e4e9;
+  background: #f7f7f8;
+  cursor: not-allowed;
+}
+
 .apt-search-clear {
   cursor: pointer;
   font-size: 13px;
