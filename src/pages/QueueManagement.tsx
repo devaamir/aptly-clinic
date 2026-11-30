@@ -6,6 +6,8 @@ import PageHeader from '../components/PageHeader'
 import InstantPauseModal from '../components/InstantPauseModal'
 import ScheduledPauseModal from '../components/ScheduledPauseModal'
 import ScheduleAppointmentModal from '../components/ScheduleAppointmentModal'
+import PrintOpSheetModal from '../components/PrintOpSheetModal'
+import type { OpSheetData } from '../utils/prescriptionPrint'
 import { getDashboard, getDoctorSchedule, subscribeQueue, updateAppointmentStatus, pauseSchedule, cancelSchedulePause, openQueueSession, closeQueueSession } from '../services/api'
 import type { DoctorSchedule, QueueSSEData, DoctorScheduleSession, QueueScreenState, SessionStatus } from '../services/types'
 import { useAppContext, getTodayIST } from '../context/AppContext'
@@ -84,6 +86,8 @@ interface Patient {
   avatar: string
   age: number
   gender: string
+  dateOfBirth: string
+  referenceId?: string
   isSilentConsult?: boolean
 }
 
@@ -328,6 +332,7 @@ const QueueManagement: FC = () => {
   const [sessionStateMap, setSessionStateMap] = useState<Record<string, DoctorScheduleSession | null>>({})
   const [toast, setToast] = useState<string | null>(null)
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null)
+  const [printData, setPrintData] = useState<OpSheetData | null>(null)
   // Tracks which session keys have received at least one SSE message.
   // Until the first message arrives we don't know the real server state,
   // so we must not default to NOT_STARTED.
@@ -348,6 +353,8 @@ const QueueManagement: FC = () => {
         arrival: new Date(a.createdAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
         age: new Date().getFullYear() - new Date(a.patient.dateOfBirth).getFullYear(),
         gender: a.patient.gender,
+        dateOfBirth: a.patient.dateOfBirth,
+        referenceId: a.patient.referenceId,
         avatar: userProfileImg,
         status: (a.tokenStatus === 'done' ? 'done' : a.tokenStatus === 'skipped' ? 'skipped' : a.tokenStatus === 'cancelled' ? 'cancelled' : a.tokenStatus === 'ongoing' ? 'ongoing' : 'pending') as Status,
       }))
@@ -892,6 +899,27 @@ const QueueManagement: FC = () => {
                             {p.status === 'ongoing' && p.isSilentConsult && (
                               <button className="action-btn" style={{ padding: '6px 12px', fontSize: 13 }} onClick={() => handleDone(p)}>Done</button>
                             )}
+                            <button
+                              className="qm-icon-btn dots-btn qm-print-btn"
+                              title="Print OP sheet"
+                              aria-label="Print OP sheet"
+                              onClick={() => setPrintData({
+                                name: p.name,
+                                phoneNumber: p.phone,
+                                dateOfBirth: p.dateOfBirth,
+                                gender: p.gender,
+                                patientId: p.referenceId,
+                                doctorName: doctor.name,
+                                department: doctor.specialty,
+                                tokenNumber: p.token,
+                              })}
+                            >
+                              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="M6 9V3h12v6" />
+                                <rect x="3" y="9" width="18" height="8" rx="2" />
+                                <path d="M6 14h12v7H6z" />
+                              </svg>
+                            </button>
                             <button className="qm-icon-btn dots-btn" onClick={() => openModal(p)}><img src={dotsIcon} alt="more" /></button>
                           </div>
                         </td>
@@ -916,6 +944,8 @@ const QueueManagement: FC = () => {
         )}
 
       </div>
+
+      {printData && <PrintOpSheetModal data={printData} onClose={() => setPrintData(null)} />}
 
       {showSchedule && (
         <ScheduleAppointmentModal
