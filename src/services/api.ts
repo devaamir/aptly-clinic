@@ -386,6 +386,7 @@ export interface DashboardData {
       stopTime: string;
       tokenLimit: number;
       isLive: boolean;
+      sessionStatus?: import("./types").SessionStatus;
     }[];
   }[];
   todayAppointments: {

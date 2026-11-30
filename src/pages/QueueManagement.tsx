@@ -6,9 +6,10 @@ import PageHeader from '../components/PageHeader'
 import InstantPauseModal from '../components/InstantPauseModal'
 import ScheduledPauseModal from '../components/ScheduledPauseModal'
 import ScheduleAppointmentModal from '../components/ScheduleAppointmentModal'
-import { getDoctors, getDoctorSchedule, subscribeQueue, updateAppointmentStatus, pauseSchedule, cancelSchedulePause, openQueueSession, closeQueueSession } from '../services/api'
-import type { AppointmentDoctor, DoctorSchedule, QueueSSEData, DoctorScheduleSession, QueueScreenState } from '../services/types'
-import { useAppContext } from '../context/AppContext'
+import { getDashboard, getDoctorSchedule, subscribeQueue, updateAppointmentStatus, pauseSchedule, cancelSchedulePause, openQueueSession, closeQueueSession } from '../services/api'
+import type { DoctorSchedule, QueueSSEData, DoctorScheduleSession, QueueScreenState, SessionStatus } from '../services/types'
+import { useAppContext, getTodayIST } from '../context/AppContext'
+import type { TodayDoctor } from '../context/AppContext'
 import verifyTickGreen from '../assets/icons/verify-tick-green.svg'
 import infoIconBlue from '../assets/icons/info-icon-blue.svg'
 import Toast from '../components/Toast'
@@ -94,6 +95,7 @@ interface Session {
   completedPatient: number
   avgInterval: string
   isLive: boolean
+  sessionStatus?: SessionStatus
   patients: Patient[]
 }
 
@@ -107,7 +109,7 @@ interface Doctor {
   apiId: string
 }
 
-const mapApiDoctor = (d: AppointmentDoctor, idx: number): Doctor => ({
+const mapApiDoctor = (d: TodayDoctor, idx: number): Doctor => ({
   id: idx + 1,
   apiId: d.id,
   name: d.name,
@@ -121,7 +123,9 @@ const mapScheduleToSession = (s: DoctorSchedule): Session => {
   const currentMins = now.getHours() * 60 + now.getMinutes()
   const [startH, startM] = s.startTime.slice(0, 5).split(':').map(Number)
   const startMins = startH * 60 + startM
-  const isLive = currentMins >= startMins
+  // Prefer the backend's sessionStatus; fall back to the old time-based guess
+  // only if the API doesn't send it.
+  const isLive = s.sessionStatus ? s.sessionStatus === 'live' : (s.isLive ?? currentMins >= startMins)
 
   const to12h = (time: string) => {
     const [h, m] = time.slice(0, 5).split(':').map(Number)
@@ -141,6 +145,7 @@ const mapScheduleToSession = (s: DoctorSchedule): Session => {
     completedPatient: s.tokenLimit - s.remainingTokenCount,
     avgInterval: '10 minutes',
     isLive,
+    sessionStatus: s.sessionStatus,
     patients: [],
   }
 }
@@ -153,7 +158,9 @@ const formatTo12h = (time: string) => {
 }
 
 const QueueManagement: FC = () => {
-  const { activeContext, activeDoctor } = useAppContext()
+  const { activeContext, activeDoctor, todayDoctors, setTodayDoctors } = useAppContext()
+  const isCacheFresh = (medicalCenterId: string) =>
+    todayDoctors?.medicalCenterId === medicalCenterId && todayDoctors.date === getTodayIST()
   const isDoctor = activeContext?.role?.toLowerCase() === 'doctor'
   const [doctors, setDoctors] = useState<Doctor[]>([])
   const [selectedId, setSelectedId] = useState(1)
@@ -165,6 +172,7 @@ const QueueManagement: FC = () => {
   const [searchQuery, setSearchQuery] = useState('')
   const [showSearch, setShowSearch] = useState(false)
   const [showSchedule, setShowSchedule] = useState(false)
+  const [noDoctorsToday, setNoDoctorsToday] = useState(false)
   const [headerHidden, setHeaderHidden] = useState(false)
   const lastScrollY = useRef(0)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -232,14 +240,35 @@ const QueueManagement: FC = () => {
       setSelectedId(doc.id)
       return
     }
-    getDoctors(activeContext?.medicalCenter.id).then(res => {
-      if (res.success && res.data.length > 0) {
-        const mapped = res.data.map(mapApiDoctor)
-        setDoctors(mapped)
-        setSelectedId(mapped[0].id)
-      }
-    }).catch(() => { })
-  }, [activeContext?.medicalCenter.id])
+    const medicalCenterId = activeContext?.medicalCenter.id
+    if (!medicalCenterId) return
+    // Reuse today's doctors loaded by the Dashboard (stored in context).
+    // Only fall back to fetching the dashboard if the cache is missing,
+    // belongs to another clinic, or is from a previous day.
+    if (isCacheFresh(medicalCenterId)) return
+    let cancelled = false
+    getDashboard(medicalCenterId).then(res => {
+      if (cancelled) return
+      if (res.success) setTodayDoctors(medicalCenterId, res.data.todayDoctors)
+      else setNoDoctorsToday(true)
+    }).catch(() => { if (!cancelled) setNoDoctorsToday(true) })
+    return () => { cancelled = true }
+  }, [activeContext?.medicalCenter.id]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Build the doctor tabs from the cached list: only doctors with a session
+  // today who are not on leave.
+  useEffect(() => {
+    if (isDoctor) return
+    const medicalCenterId = activeContext?.medicalCenter.id
+    if (!medicalCenterId || !todayDoctors || !isCacheFresh(medicalCenterId)) return
+    const list = todayDoctors.doctors
+      .filter(d => !d.isOnLeave && d.schedules.length > 0)
+      .map(mapApiDoctor)
+    setNoDoctorsToday(list.length === 0)
+    setDoctors(list)
+    if (list.length > 0) setSelectedId(list[0].id)
+    setSessionIdx(0)
+  }, [todayDoctors, activeContext?.medicalCenter.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Track which doctor IDs we've already fetched a schedule for, so that
   // subsequent `setDoctors` calls (e.g. from SSE avgInterval updates) don't
@@ -381,16 +410,19 @@ const QueueManagement: FC = () => {
     totalPatient: patients.length || session?.totalPatient || 0
   }
 
-  // Derive queue screen state from SSE session field.
-  // Use null (unknown) until at least one SSE message has arrived for this key —
-  // avoids flashing "Start Session" on page load before the server state is known.
+  // Derive queue screen state. The SSE session field is the live source of
+  // truth (it updates right after Start/End/Reopen). Until the first SSE
+  // message arrives, use the schedule's sessionStatus from the API so the right
+  // button shows straight away; if neither is known yet, show nothing.
   const sseReady = sseReceivedKeys.current.has(sessionKey)
   const sessionData: DoctorScheduleSession | null = sessionStateMap[sessionKey] ?? null
-  const queueScreenState: QueueScreenState | null = !sseReady
-    ? null
-    : sessionData === null
+  const statusToScreenState = (st?: SessionStatus): QueueScreenState | null =>
+    st === 'live' ? 'OPEN' : st === 'ended' ? 'CLOSED' : st === 'not_started' ? 'NOT_STARTED' : null
+  const queueScreenState: QueueScreenState | null = sseReady
+    ? sessionData === null
       ? 'NOT_STARTED'
       : sessionData.status === 'open' ? 'OPEN' : 'CLOSED'
+    : statusToScreenState(session?.sessionStatus)
 
   const allConsulted = patients.length > 0 && patients.every(p =>
     p.status === 'done' ||
@@ -537,7 +569,7 @@ const QueueManagement: FC = () => {
     } catch (err: any) {
       const status = err?.response?.status
       if (status === 409) {
-        setToast("Today's session has already been closed. It cannot be restarted.")
+        setToast("Couldn't start the session. Please refresh and try again.")
       }
     } finally {
       setOpenSessionLoading(false)
@@ -584,7 +616,11 @@ const QueueManagement: FC = () => {
     } catch { /* silent */ }
   }
 
-  if (!doctor) return <div style={{ padding: 24, fontFamily: 'Manrope', color: '#636A79' }}>Loading...</div>
+  if (!doctor) return (
+    <div style={{ padding: 24, fontFamily: 'Manrope', color: '#636A79' }}>
+      {noDoctorsToday ? 'No doctors have a session today.' : 'Loading...'}
+    </div>
+  )
 
   return (
     <div className="qm-container">
@@ -680,10 +716,10 @@ const QueueManagement: FC = () => {
             {queueScreenState === 'CLOSED' ? (
               <div className="session-banner session-closed-banner">
                 <span className="session-closed-dot" />
-                Session has been closed. The queue is read-only until it is reopened.
+                Session ended. The queue is read-only until it is reopened.
                 {sessionData?.closedAt && (
                   <span className="session-closed-time">
-                    &nbsp;Closed at {new Date(sessionData.closedAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
+                    &nbsp;Ended at {new Date(sessionData.closedAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
                     {sessionData.closer ? ` by ${sessionData.closer.name}` : ''}.
                   </span>
                 )}
@@ -701,7 +737,7 @@ const QueueManagement: FC = () => {
                   setToast('Successfully Resumed')
                 }}>Resume</button>
               </div>
-            ) : queueScreenState === 'NOT_STARTED' && !session.isLive ? (
+            ) : session.sessionStatus === 'upcoming' || (queueScreenState === 'NOT_STARTED' && !session.isLive) ? (
               <div className="session-banner">
                 Queue hasn't started yet. Scheduled to begin at {session.workingTime.split(' - ')[0]}.
               </div>
@@ -749,7 +785,10 @@ const QueueManagement: FC = () => {
                   </button>
                 )}
 
-                {/* Reopen Session — only when CLOSED (same POST as Start Session) */}
+                {/* Session ended + Reopen Session — only when CLOSED (same POST as Start Session) */}
+                {queueScreenState === 'CLOSED' && (
+                  <Badge text="Session ended" bgColor="#F2F4F7" textColor="#344054" dotColor="#98A2B3" />
+                )}
                 {queueScreenState === 'CLOSED' && (
                   <button
                     className="action-btn start-session-btn"
@@ -761,15 +800,15 @@ const QueueManagement: FC = () => {
                   </button>
                 )}
 
-                {/* Close Session — only when OPEN */}
+                {/* End Session — only when OPEN */}
                 {queueScreenState === 'OPEN' && (
                   <button
                     className="action-btn close-session-btn"
                     onClick={() => setShowCloseConfirm(true)}
                     disabled={closeSessionLoading}
-                    aria-label="Close today's session"
+                    aria-label="End today's session"
                   >
-                    Close Session
+                    End Session
                   </button>
                 )}
 
@@ -892,15 +931,15 @@ const QueueManagement: FC = () => {
         <Modal onClose={() => setShowCloseConfirm(false)} autoSize>
           <div style={{ width: 400, padding: 24 }}>
             <h2 style={{ margin: 0, marginBottom: 16, fontFamily: 'Manrope', fontSize: 20, fontWeight: 600, color: '#1A1D1F' }}>
-              Close Session
+              End Session
             </h2>
             <p style={{ margin: 0, marginBottom: 24, fontFamily: 'Manrope', fontSize: 14, color: '#636A79' }}>
-              Are you sure you want to close today's session? No new patients will be able to join the queue until it is reopened.
+              Are you sure you want to end today's session? No new patients will be able to join the queue until it is reopened.
             </p>
             <div style={{ display: 'flex', gap: 12, justifyContent: 'flex-end' }}>
               <button className="ip-btn ip-cancel" onClick={() => setShowCloseConfirm(false)} disabled={closeSessionLoading}>Cancel</button>
               <button className="ip-btn ip-submit close-session-confirm-btn" onClick={handleCloseSession} disabled={closeSessionLoading}>
-                {closeSessionLoading ? 'Closing…' : 'Close Session'}
+                {closeSessionLoading ? 'Ending…' : 'End Session'}
               </button>
             </div>
           </div>

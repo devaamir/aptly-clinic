@@ -1,7 +1,20 @@
 import type { FC, ReactNode } from 'react'
-import { createContext, useContext, useState, useEffect } from 'react'
+import { createContext, useContext, useState, useEffect, useCallback } from 'react'
 import type { UserContext, UserMedicalCenter, Speciality, MedicalSystem, Qualification, SwitchContextResponse } from '../services/types'
 import { getSpecialties, getMedicalSystems, getQualifications } from '../services/api'
+import type { DashboardData } from '../services/api'
+
+export type TodayDoctor = DashboardData['todayDoctors'][number]
+
+// Today's active doctors, as loaded by the Dashboard. Tagged with clinic + date
+// so consumers can tell if it is stale (clinic switched or day rolled over).
+export interface TodayDoctorsCache {
+  medicalCenterId: string
+  date: string
+  doctors: TodayDoctor[]
+}
+
+export const getTodayIST = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
 
 interface AuthUser {
   id: string
@@ -30,6 +43,8 @@ interface AppContextValue {
   specialties: Speciality[]
   medicalSystems: MedicalSystem[]
   qualifications: Qualification[]
+  todayDoctors: TodayDoctorsCache | null
+  setTodayDoctors: (medicalCenterId: string, doctors: TodayDoctor[]) => void
 }
 
 const AppContext = createContext<AppContextValue>(null!)
@@ -42,6 +57,10 @@ export const AppProvider: FC<{ children: ReactNode }> = ({ children }) => {
   const [specialties, setSpecialties] = useState<Speciality[]>([])
   const [medicalSystems, setMedicalSystems] = useState<MedicalSystem[]>([])
   const [qualifications, setQualifications] = useState<Qualification[]>([])
+  const [todayDoctors, setTodayDoctorsState] = useState<TodayDoctorsCache | null>(null)
+  const setTodayDoctors = useCallback((medicalCenterId: string, doctors: TodayDoctor[]) => {
+    setTodayDoctorsState({ medicalCenterId, date: getTodayIST(), doctors })
+  }, [])
   const [activeDoctor, setActiveDoctor] = useState<ActiveDoctor>(() => {
     const stored = localStorage.getItem('activeDoctor')
     try { return stored ? JSON.parse(stored) : null } catch { return null }
@@ -89,6 +108,7 @@ export const AppProvider: FC<{ children: ReactNode }> = ({ children }) => {
     setSpecialties([])
     setMedicalSystems([])
     setQualifications([])
+    setTodayDoctorsState(null)
     setActiveContextState(null)
     setActiveDoctor(null)
     localStorage.removeItem('accessToken')
@@ -100,7 +120,7 @@ export const AppProvider: FC<{ children: ReactNode }> = ({ children }) => {
   }
 
   return (
-    <AppContext.Provider value={{ user, setUser, accessToken, refreshToken, setTokens, contexts, setContexts, activeContext, setActiveContext, activeDoctor, setActiveDoctor: setActiveDoctorAndStore, logout, specialties, medicalSystems, qualifications }}>
+    <AppContext.Provider value={{ user, setUser, accessToken, refreshToken, setTokens, contexts, setContexts, activeContext, setActiveContext, activeDoctor, setActiveDoctor: setActiveDoctorAndStore, logout, specialties, medicalSystems, qualifications, todayDoctors, setTodayDoctors }}>
       {children}
     </AppContext.Provider>
   )

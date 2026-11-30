@@ -39,6 +39,7 @@ const mapApiAppointment = (a: ApiAppointment): Appointment => ({
   date: new Date(a.appointmentDate + 'T00:00:00+05:30').toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
   rawDate: new Date(a.appointmentDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
   session: a.schedule ? `${to12h(a.schedule.startTime)} – ${to12h(a.schedule.stopTime)}` : '',
+  sessionEnded: a.schedule?.sessionStatus === 'ended',
   token: String(a.tokenNumber).padStart(2, '0'),
   doctor: a.doctor?.name ?? '',
   doctorAvatar: a.doctor?.profilePicture || doctorProfileImg,
@@ -230,7 +231,10 @@ const Appointments: FC = () => {
                   </td>
                   <td className='apt-age'>{a.age}</td>
                   <td className='apt-date'>{a.date}</td>
-                  <td className='apt-session'>{a.session}</td>
+                  <td className='apt-session'>
+                    {a.session}
+                    {a.sessionEnded && <span className="apt-session-ended">Session ended</span>}
+                  </td>
                   <td><span className="apt-token">{a.token}</span></td>
                   <td>
                     <div className="apt-patient-cell">
@@ -333,7 +337,7 @@ const Appointments: FC = () => {
             <div className="apt-booking-list">
               {[
                 { label: 'Appointment Date', value: selected.date },
-                { label: 'Session Time', value: selected.session },
+                { label: 'Session Time', value: selected.sessionEnded ? `${selected.session} (Session ended)` : selected.session },
                 { label: 'Booking Method', value: selected.bookingMethod },
                 { label: 'Booked Date', value: selected.bookedDate },
               ].map((item, i, arr) => (

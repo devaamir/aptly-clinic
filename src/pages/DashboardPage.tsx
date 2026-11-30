@@ -13,7 +13,7 @@ import doctorProfileImg from '../assets/images/doctor-profile.png'
 import userProfileImg from '../assets/images/user-profile.png'
 import './DashboardPage.css'
 
-import type { DoctorDetail } from '../services/types'
+import type { DoctorDetail, SessionStatus } from '../services/types'
 
 const formatNum = (n: number) => n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K` : `${n}`
 
@@ -37,8 +37,12 @@ const parse12h = (t: string) => {
   return h * 60 + m
 }
 
-const DoctorStatus = ({ session, isLive, isOnLeave }: { session: string; isLive: boolean; isOnLeave: boolean }) => {
+const DoctorStatus = ({ session, isLive, isOnLeave, sessionStatus }: { session: string; isLive: boolean; isOnLeave: boolean; sessionStatus?: SessionStatus }) => {
   if (isOnLeave) return <span className="dbp-doctor-status on-leave">• On leave</span>
+  // Prefer the backend's sessionStatus when present.
+  if (sessionStatus === 'live') return <span className="dbp-doctor-status live">• Live</span>
+  if (sessionStatus === 'ended') return <span className="dbp-doctor-status ended">• Session ended</span>
+  if (sessionStatus === 'not_started') return <span className="dbp-doctor-status not-started">• Not started</span>
   // isLive now comes from the session table on the backend (not appointment counts).
   // Trust it directly — do not override with a client-side time calculation.
   if (isLive) return <span className="dbp-doctor-status live">• Live</span>
@@ -71,7 +75,7 @@ const AptTooltip = ({ active, payload }: { active?: boolean; payload?: { name: s
 const months = ['Jan 25', 'Feb 25', 'Mar 25', 'Apr 25', 'May 25', 'Jun 25', 'Jul 25', 'Aug 25', 'Sep 25', 'Oct 25', 'Nov 25', 'Dec 25']
 
 const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void }> = ({ onViewDoctor }) => {
-  const { activeContext } = useAppContext()
+  const { activeContext, setTodayDoctors } = useAppContext()
   const [data, setData] = useState<DashboardData | null>(null)
   const [loading, setLoading] = useState(true)
   const [revenueMonth, setRevenueMonth] = useState('Jan 25')
@@ -79,7 +83,10 @@ const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void }> = ({ onVie
   useEffect(() => {
     const id = activeContext?.medicalCenter.id
     if (!id) return
-    getDashboard(id).then(res => setData(res.data)).catch(() => { }).finally(() => setLoading(false))
+    getDashboard(id).then(res => {
+      setData(res.data)
+      if (res.data) setTodayDoctors(id, res.data.todayDoctors)
+    }).catch(() => { }).finally(() => setLoading(false))
   }, [activeContext?.medicalCenter.id])
 
   const aptToday = (data?.todayAppointmentCounts.confirmedCount ?? 0) + (data?.todayAppointmentCounts.cancelledCount ?? 0)
@@ -110,6 +117,7 @@ const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void }> = ({ onVie
     specialty: d.specialties[0]?.name ?? '—',
     session: d.schedules[0] ? `${to12h(d.schedules[0].startTime)} – ${to12h(d.schedules[0].stopTime)}` : '—',
     isLive: d.schedules[0]?.isLive ?? false,
+    sessionStatus: d.schedules[0]?.sessionStatus,
     isOnLeave: d.isOnLeave,
   }))
 
@@ -276,7 +284,7 @@ const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void }> = ({ onVie
                   <div className="dbp-doctor-bottom">
                     {(() => {
                       const parts = d.session.split('–').map(s => s.trim())
-                      const ended = parts.length === 2 && (new Date().getHours() * 60 + new Date().getMinutes()) > parse12h(parts[1])
+                      const ended = d.sessionStatus !== 'ended' && d.sessionStatus !== 'live' && parts.length === 2 && (new Date().getHours() * 60 + new Date().getMinutes()) > parse12h(parts[1])
                       return ended
                         ? <span className="dbp-doctor-unavailable">Not available today</span>
                         : <div className="dbp-doctor-session-row">
@@ -284,7 +292,7 @@ const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void }> = ({ onVie
                             <span className="dbp-doctor-session-label">Time:</span>
                             <span className="dbp-doctor-session">{d.session}</span>
                           </div>
-                          <DoctorStatus session={d.session} isLive={d.isLive} isOnLeave={d.isOnLeave} />
+                          <DoctorStatus session={d.session} isLive={d.isLive} isOnLeave={d.isOnLeave} sessionStatus={d.sessionStatus} />
                         </div>
                     })()}
                   </div>

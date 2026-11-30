@@ -61,6 +61,11 @@ const ScheduleAppointmentModal: FC<ScheduleAppointmentModalProps> = ({ initialDo
     getDoctors(activeContext?.medicalCenter.id).then(res => { if (res.success) setClinicDoctors(res.data) }).catch(() => { })
   }, [activeContext?.medicalCenter.id, isDoctor])
 
+  // Existing-patient list under the phone field. Hidden when the phone field
+  // loses focus (e.g. user moves to Name/Age to add a new patient with the same
+  // number), shown again when the phone field is focused/clicked.
+  const [phoneDropdownOpen, setPhoneDropdownOpen] = useState(false)
+
   useEffect(() => {
     if (phoneSearchTimer.current) clearTimeout(phoneSearchTimer.current)
     if (!patientPhone.trim()) { setPhoneResults([]); return }
@@ -79,7 +84,12 @@ const ScheduleAppointmentModal: FC<ScheduleAppointmentModalProps> = ({ initialDo
     const dateStr = new Date(selectedDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
     setScheduleLoading(true)
     getDoctorSchedule(selectedDoctor, dateStr, activeContext.medicalCenter.id)
-      .then(res => { if (res.success) setDoctorSchedules(res.data) })
+      .then(res => {
+        if (!res.success) return
+        setDoctorSchedules(res.data)
+        // Only one session that day → pick it automatically
+        if (res.data.length === 1) setSelectedSession(res.data[0].id)
+      })
       .catch(() => setDoctorSchedules([]))
       .finally(() => setScheduleLoading(false))
   }, [selectedDoctor, selectedDate, activeContext])
@@ -220,21 +230,27 @@ const ScheduleAppointmentModal: FC<ScheduleAppointmentModalProps> = ({ initialDo
                           const v = e.target.value.replace(/\D/g, '').slice(0, 10)
                           setPatientPhone(v)
                           setPhoneError('')
+                          setPhoneDropdownOpen(true)
                           if (selectedPatient) { setSelectedPatient(null); setPatientName(''); setPatientGender(''); setPatientDob(''); setPatientAge('') }
                         }}
+                        onFocus={() => setPhoneDropdownOpen(true)}
+                        onClick={() => setPhoneDropdownOpen(true)}
                         onBlur={() => {
+                          setPhoneDropdownOpen(false)
                           if (patientPhone && !/^[6-9]\d{9}$/.test(patientPhone)) setPhoneError('Enter a valid 10-digit mobile number')
                         }}
-                        onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); nameFieldRef.current?.querySelector('input')?.focus() } }}
+                        onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setPhoneDropdownOpen(false) } if (e.key === 'Enter') { e.preventDefault(); nameFieldRef.current?.querySelector('input')?.focus() } }}
                       />
                       {phoneSearchLoading && <span className="doc-name-search-spinner" />}
                       {selectedPatient && <button className="doc-name-clear-btn" onMouseDown={() => { setSelectedPatient(null); setPatientPhone(''); setPatientName(''); setPatientGender(''); setPatientDob(''); setPatientAge(''); setPhoneResults([]); setPhoneError('') }}>✕</button>}
                     </div>
                     {phoneError && <span className="form-field-error-msg">{phoneError}</span>}
-                    {phoneResults.length > 0 && phoneInputRef.current && (() => {
+                    {phoneDropdownOpen && phoneResults.length > 0 && phoneInputRef.current && (() => {
                       const r = phoneInputRef.current!.getBoundingClientRect()
                       return (
-                        <ul className="doc-name-dropdown" style={{ top: r.bottom + 4, left: r.left, width: r.width }}>
+                        <ul className="doc-name-dropdown" style={{ top: r.bottom + 4, left: r.left, width: r.width }}
+                          // Keep focus on the phone input while clicking/scrolling the list
+                          onMouseDown={e => e.preventDefault()}>
                           {phoneResults.map(p => (
                             <li key={p.id} className="doc-name-dropdown-item"
                               onMouseDown={() => {
@@ -251,6 +267,7 @@ const ScheduleAppointmentModal: FC<ScheduleAppointmentModalProps> = ({ initialDo
                                   setPatientAge('')
                                 }
                                 setPhoneResults([])
+                                setPhoneDropdownOpen(false)
                               }}>
                               <img src={userProfileImg} alt={p.name} className="doc-name-dropdown-avatar" />
                               <div className="doc-name-dropdown-info">
