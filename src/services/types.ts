@@ -202,7 +202,7 @@ export interface QueueAppointment {
   tokenStatus: string
   createdAt: string
   updatedAt: string
-  patient: { name: string; phoneNumber: string; gender: string; dateOfBirth: string }
+  patient: { name: string; phoneNumber: string; gender: string; dateOfBirth: string; referenceId?: string }
   doctor: { estimateConsultationTime: number }
 }
 export interface ActivePause {

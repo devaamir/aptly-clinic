@@ -630,6 +630,14 @@
   border: none;
 }
 
+.qm-print-btn {
+  color: #636a79;
+}
+
+.qm-print-btn:hover {
+  color: var(--color-accent);
+}
+
 .row-actions {
   display: flex;
   gap: 4px;

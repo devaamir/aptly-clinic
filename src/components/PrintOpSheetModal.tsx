@@ -1,0 +1,72 @@
+import { useState } from 'react'
+import type { FC } from 'react'
+import Modal from './Modal'
+import PrintSettingsPanel from './PrintSettingsPanel'
+import { loadPrintSettings, savePrintSettings, printPrescription, opSheetValues } from '../utils/prescriptionPrint'
+import type { OpSheetData, PrintSettings, PrintField } from '../utils/prescriptionPrint'
+import userProfileImg from '../assets/images/user-profile.png'
+import '../pages/Appointments.css'
+
+interface PrintOpSheetModalProps {
+  data: OpSheetData
+  onClose: () => void
+}
+
+/** Detail rows shown before printing (name & phone are already in the header) */
+const DETAIL_FIELDS: PrintField[] = ['ageGender', 'patientId', 'doctor', 'department', 'token', 'dateSession']
+
+/** Reprint an OP sheet at any time: shows the details and print settings before printing */
+const PrintOpSheetModal: FC<PrintOpSheetModalProps> = ({ data, onClose }) => {
+  const [settings, setSettings] = useState<PrintSettings>(loadPrintSettings)
+  const [showSettings, setShowSettings] = useState(false)
+  const update = (s: PrintSettings) => { setSettings(s); savePrintSettings(s) }
+  const values = opSheetValues(data)
+
+  return (
+    <Modal onClose={onClose}>
+      <div className="prn-modal">
+        <div className="sch-header">
+          <h2 className="sch-title">Print OP Sheet</h2>
+          <button className="sch-close" onClick={onClose}>✕</button>
+        </div>
+        <div className="sch-divider" />
+        <div className="sch-confirm-details">
+          <div className="sch-confirm-patient">
+            <img src={userProfileImg} alt={data.name} className="sch-confirm-avatar" />
+            <div>
+              <div className="sch-confirm-name">{data.name}</div>
+              <div className="sch-confirm-phone">+91 {data.phoneNumber}</div>
+            </div>
+          </div>
+          {showSettings ? (
+            <PrintSettingsPanel settings={settings} onChange={update} />
+          ) : (
+            <div className="sch-confirm-info-list">
+              {DETAIL_FIELDS.map((k, i) => (
+                <div key={k}>
+                  <div className="sch-confirm-info-row">
+                    <span className="sch-confirm-info-label">{k === 'dateSession' ? 'Date & Time' : values[k][0]}</span>
+                    <span className="sch-confirm-info-value">{values[k][1]}</span>
+                  </div>
+                  {i < DETAIL_FIELDS.length - 1 && <div className="sch-confirm-divider" />}
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="sch-confirm-actions">
+            <button
+              className={`sch-confirm-btn sch-confirm-btn--secondary sch-confirm-gear${showSettings ? ' active' : ''}`}
+              title="Print settings"
+              aria-label="Print settings"
+              onClick={() => setShowSettings(v => !v)}
+            >⚙</button>
+            <button className="sch-confirm-btn sch-confirm-btn--secondary" onClick={onClose}>Cancel</button>
+            <button className="sch-confirm-done" onClick={() => { printPrescription(data, settings); onClose() }}>Print</button>
+          </div>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+export default PrintOpSheetModal

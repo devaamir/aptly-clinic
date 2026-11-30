@@ -4,7 +4,7 @@ import Modal from './Modal'
 import FormField from './FormField'
 import Badge from './Badge'
 import PrintSettingsPanel from './PrintSettingsPanel'
-import { loadPrintSettings, savePrintSettings, printPrescription } from '../utils/prescriptionPrint'
+import { loadPrintSettings, savePrintSettings, printPrescription, opSheetFromAppointment } from '../utils/prescriptionPrint'
 import type { PrintSettings } from '../utils/prescriptionPrint'
 import { useAppContext } from '../context/AppContext'
 import { searchPatients, getDoctors, getDoctorSchedule, createAppointment, createPatient } from '../services/api'
@@ -224,7 +224,7 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                   <button
                     className="sch-confirm-btn sch-confirm-btn--secondary"
                     disabled={!createdAppointment}
-                    onClick={() => createdAppointment && printPrescription(createdAppointment, printSettings)}
+                    onClick={() => createdAppointment && printPrescription(opSheetFromAppointment(createdAppointment), printSettings)}
                   >Print</button>
                   <button
                     className={`sch-confirm-btn sch-confirm-btn--secondary sch-confirm-gear${showPrintSettings ? ' active' : ''}`}
