@@ -52,8 +52,7 @@ const DoctorStatus = ({ session, isLive, isOnLeave, sessionStatus }: { session: 
   const parts = session.split('–').map(s => s.trim())
   if (parts.length < 2) return null
   const start = parse12h(parts[0])
-  const end = parse12h(parts[1])
-  if (cur > end) return null
+  // Past the start time (including after the scheduled end) without the session being started.
   if (cur >= start) return <span className="dbp-doctor-status not-started">• Not started</span>
   return <span className="dbp-doctor-status booking">• Booking open</span>
 }
@@ -110,16 +109,40 @@ const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void }> = ({ onVie
 
   const revenueData = appointmentData.map(a => ({ month: a.month, value: 0 }))
 
-  const activeDoctors = (data?.todayDoctors ?? []).map(d => ({
-    raw: d,
-    name: d.name,
-    avatar: d.profilePicture || doctorProfileImg,
-    specialty: d.specialties[0]?.name ?? '—',
-    session: d.schedules[0] ? `${to12h(d.schedules[0].startTime)} – ${to12h(d.schedules[0].stopTime)}` : '—',
-    isLive: d.schedules[0]?.isLive ?? false,
-    sessionStatus: d.schedules[0]?.sessionStatus,
-    isOnLeave: d.isOnLeave,
-  }))
+  // A doctor can have multiple sessions today — pick the one that matters now:
+  // a live session, else the next session that hasn't finished, else the last one.
+  const pickSchedule = (schedules: DashboardData['todayDoctors'][number]['schedules']) => {
+    if (!schedules.length) return undefined
+    const toMin = (t: string) => { const [h, m] = t.slice(0, 5).split(':').map(Number); return h * 60 + m }
+    const sorted = [...schedules].sort((a, b) => toMin(a.startTime) - toMin(b.startTime))
+    const now = new Date()
+    const cur = now.getHours() * 60 + now.getMinutes()
+    return sorted.find(s => s.sessionStatus === 'live' || s.isLive)
+      ?? sorted.find(s => s.sessionStatus !== 'ended' && toMin(s.stopTime) >= cur)
+      ?? sorted[sorted.length - 1]
+  }
+
+  const nowMin = new Date().getHours() * 60 + new Date().getMinutes()
+  const activeDoctors = (data?.todayDoctors ?? []).map(d => {
+    const sch = pickSchedule(d.schedules)
+    const live = sch?.sessionStatus === 'live' || (sch?.isLive ?? false)
+    const stopMin = sch ? parse12h(to12h(sch.stopTime)) : 0
+    // Done for the day: not live, and either ended or past its scheduled end.
+    const finished = !!sch && !live && (sch.sessionStatus === 'ended' || nowMin > stopMin)
+    return {
+      finished,
+      raw: d,
+      name: d.name,
+      avatar: d.profilePicture || doctorProfileImg,
+      specialty: d.specialties[0]?.name ?? '—',
+      session: sch ? `${to12h(sch.startTime)} – ${to12h(sch.stopTime)}` : '—',
+      isLive: sch?.isLive ?? false,
+      sessionStatus: sch?.sessionStatus,
+      isOnLeave: d.isOnLeave,
+    }
+  })
+    // Live / upcoming first, then doctors whose sessions are done, then on leave.
+    .sort((a, b) => Number(a.isOnLeave) - Number(b.isOnLeave) || Number(a.finished) - Number(b.finished))
 
   if (loading) return (
     <div className="dbp-container">
@@ -283,9 +306,9 @@ const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void }> = ({ onVie
                   </div>
                   <div className="dbp-doctor-bottom">
                     {(() => {
-                      const parts = d.session.split('–').map(s => s.trim())
-                      const ended = d.sessionStatus !== 'ended' && d.sessionStatus !== 'live' && parts.length === 2 && (new Date().getHours() * 60 + new Date().getMinutes()) > parse12h(parts[1])
-                      return ended
+                      // "Not available today" only when the doctor has no session today (and isn't on leave).
+                      const unavailable = !d.isOnLeave && d.session === '—'
+                      return unavailable
                         ? <span className="dbp-doctor-unavailable">Not available today</span>
                         : <div className="dbp-doctor-session-row">
                           <div>
