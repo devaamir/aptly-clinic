@@ -13,6 +13,7 @@ export interface Appointment {
   date: string
   rawDate: string  // YYYY-MM-DD in IST
   session: string
+  sessionEnded?: boolean  // schedule.sessionStatus === 'ended'
   token: string
   doctor: string
   doctorAvatar: string

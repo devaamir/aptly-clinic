@@ -375,6 +375,12 @@
   border-radius: 20px;
 }
 
+.dbp-doctor-status.ended {
+  color: #344054;
+  background-color: #F2F4F7;
+  border-radius: 20px;
+}
+
 .dbp-doctor-status.on-leave {
   color: #6941C6;
   background-color: #F4F3FF;

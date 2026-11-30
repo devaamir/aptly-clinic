@@ -49,9 +49,14 @@ export interface AppointmentPatient {
   gender: string; dateOfBirth: string; createdAt: string; updatedAt: string; deletedAt: null | string
 }
 export interface AppointmentUser { id: string; name: string; phoneNumber: string; emailAddress: string; createdAt: string; updatedAt: string }
+// Session status for a schedule on a given date (backend, 2026-11).
+// live = running, not_started = not started yet, ended = stopped today, upcoming = future date
+export type SessionStatus = 'live' | 'not_started' | 'ended' | 'upcoming'
+
 export interface AppointmentSchedule {
   id: string; dayOfWeek: string; startTime: string; stopTime: string
   tokenLimit: number; createdAt: string; updatedAt: string
+  isLive?: boolean; sessionStatus?: SessionStatus
 }
 export interface Appointment {
   id: string; referenceId: string; tokenNumber: number; appointmentDate: string
@@ -186,6 +191,7 @@ export interface UpdateDoctorRequest {
 export interface DoctorSchedule {
   id: string; dayOfWeek: string; startTime: string; stopTime: string
   tokenLimit: number; createdAt: string; updatedAt: string; deletedAt: null | string; remainingTokenCount: number
+  isLive?: boolean; sessionStatus?: SessionStatus
 }
 export interface DoctorScheduleResponse { success: boolean; data: DoctorSchedule[] }
 
