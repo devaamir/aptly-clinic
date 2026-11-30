@@ -3,6 +3,9 @@ import { useState, useRef, useEffect } from 'react'
 import Modal from './Modal'
 import FormField from './FormField'
 import Badge from './Badge'
+import PrintSettingsPanel from './PrintSettingsPanel'
+import { loadPrintSettings, savePrintSettings, printPrescription } from '../utils/prescriptionPrint'
+import type { PrintSettings } from '../utils/prescriptionPrint'
 import { useAppContext } from '../context/AppContext'
 import { searchPatients, getDoctors, getDoctorSchedule, createAppointment, createPatient } from '../services/api'
 import type { Patient, AppointmentDoctor, DoctorSchedule, CreatedAppointment } from '../services/api'
@@ -25,7 +28,12 @@ interface ScheduleAppointmentModalProps {
   onCreated?: (appointment: CreatedAppointment) => void
 }
 
-const ScheduleAppointmentModal: FC<ScheduleAppointmentModalProps> = ({ initialDoctorId, onClose, onCreated }) => {
+interface ScheduleAppointmentFormProps extends ScheduleAppointmentModalProps {
+  /** Start a fresh booking (the parent remounts the form with clean state) */
+  onNext: () => void
+}
+
+const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoctorId, onClose, onCreated, onNext }) => {
   const { activeContext, activeDoctor, specialties: contextSpecialties } = useAppContext()
   const isDoctor = activeContext?.role?.toLowerCase() === 'doctor'
   const specialties = activeContext?.medicalCenter?.specialties?.length
@@ -121,6 +129,10 @@ const ScheduleAppointmentModal: FC<ScheduleAppointmentModalProps> = ({ initialDo
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [createdAppointment, setCreatedAppointment] = useState<CreatedAppointment | null>(null)
 
+  const [printSettings, setPrintSettings] = useState<PrintSettings>(loadPrintSettings)
+  const [showPrintSettings, setShowPrintSettings] = useState(false)
+  const updatePrintSettings = (s: PrintSettings) => { setPrintSettings(s); savePrintSettings(s) }
+
   const handleSubmit = async () => {
     if (!selectedSession || !selectedDate || !/^[6-9]\d{9}$/.test(patientPhone.trim()) || !patientName.trim()) return
     setSubmitLoading(true)
@@ -187,6 +199,9 @@ const ScheduleAppointmentModal: FC<ScheduleAppointmentModalProps> = ({ initialDo
                   <div className="sch-confirm-phone">+91 {createdAppointment?.patient.phoneNumber ?? '—'}</div>
                 </div>
               </div>
+              {showPrintSettings ? (
+                <PrintSettingsPanel settings={printSettings} onChange={updatePrintSettings} />
+              ) : (
               <div className="sch-confirm-info-list">
                 {[
                   { label: 'Appointment Date', value: createdAppointment?.appointmentDate ?? '—' },
@@ -203,7 +218,24 @@ const ScheduleAppointmentModal: FC<ScheduleAppointmentModalProps> = ({ initialDo
                   </div>
                 ))}
               </div>
-              <button className="sch-confirm-done" onClick={onClose}>Done</button>
+              )}
+              <div className="sch-confirm-actions">
+                <div className="sch-confirm-print-group">
+                  <button
+                    className="sch-confirm-btn sch-confirm-btn--secondary"
+                    disabled={!createdAppointment}
+                    onClick={() => createdAppointment && printPrescription(createdAppointment, printSettings)}
+                  >Print</button>
+                  <button
+                    className={`sch-confirm-btn sch-confirm-btn--secondary sch-confirm-gear${showPrintSettings ? ' active' : ''}`}
+                    title="Print settings"
+                    aria-label="Print settings"
+                    onClick={() => setShowPrintSettings(v => !v)}
+                  >⚙</button>
+                </div>
+                <button className="sch-confirm-btn sch-confirm-btn--secondary" onClick={onNext}>Next</button>
+                <button className="sch-confirm-done" onClick={onClose}>Done</button>
+              </div>
             </div>
           </div>
         ) : (
@@ -432,6 +464,13 @@ const ScheduleAppointmentModal: FC<ScheduleAppointmentModalProps> = ({ initialDo
       </div>
     </Modal>
   )
+}
+
+// "Next" closes the confirmation and reopens a blank Schedule Appointment form
+// by remounting it under a new key.
+const ScheduleAppointmentModal: FC<ScheduleAppointmentModalProps> = props => {
+  const [formKey, setFormKey] = useState(0)
+  return <ScheduleAppointmentForm key={formKey} {...props} onNext={() => setFormKey(k => k + 1)} />
 }
 
 export default ScheduleAppointmentModal
