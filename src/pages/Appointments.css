@@ -938,6 +938,13 @@
   cursor: pointer;
 }
 
+.prn-subcheck {
+  margin-left: auto;
+  font-size: 12px;
+  color: #5b6270;
+  white-space: nowrap;
+}
+
 .prn-reset {
   align-self: flex-start;
   background: none;
