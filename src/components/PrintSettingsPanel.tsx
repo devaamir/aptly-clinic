@@ -58,6 +58,12 @@ const PrintSettingsPanel: FC<PrintSettingsPanelProps> = ({ settings: s, onChange
             <input type="checkbox" checked={s.fields[k]} onChange={e => set({ fields: { ...s.fields, [k]: e.target.checked } })} />
             {PRINT_FIELD_LABELS[k]}
           </label>
+          {k === 'token' && s.fields.token && (
+            <label className="prn-check prn-subcheck" title="Print the Token label without the number">
+              <input type="checkbox" checked={s.hideTokenNumber} onChange={e => set({ hideTokenNumber: e.target.checked })} />
+              Hide no.
+            </label>
+          )}
         </div>
       ))}
     </div>

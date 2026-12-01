@@ -36,6 +36,8 @@ export interface PrintSettings {
   topMarginMm: number
   sideMarginMm: number
   fields: Record<PrintField, boolean>
+  /** Print the "Token:" label but leave the number blank */
+  hideTokenNumber: boolean
   /** Which column each field prints in, top to bottom */
   layout: PrintLayout
 }
@@ -59,6 +61,7 @@ export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
     name: true, phone: true, ageGender: true, patientId: true,
     doctor: true, department: true, token: true, dateSession: true,
   },
+  hideTokenNumber: false,
   layout: {
     left: ['name', 'phone', 'ageGender', 'patientId'],
     right: ['doctor', 'department', 'token', 'dateSession'],
@@ -87,7 +90,8 @@ export const loadPrintSettings = (): PrintSettings => {
     const fields = { ...DEFAULT_PRINT_SETTINGS.fields }
     for (const k of ALL_FIELDS) if (typeof saved.fields?.[k] === 'boolean') fields[k] = saved.fields[k]
     const layout = isValidLayout(saved.layout) ? saved.layout : DEFAULT_PRINT_SETTINGS.layout
-    return { ...DEFAULT_PRINT_SETTINGS, ...saved, fields, layout }
+    const hideTokenNumber = saved.hideTokenNumber === true
+    return { ...DEFAULT_PRINT_SETTINGS, ...saved, fields, layout, hideTokenNumber }
   } catch {
     return DEFAULT_PRINT_SETTINGS
   }
@@ -166,6 +170,7 @@ export const buildPrescriptionHtml = (d: OpSheetData, s: PrintSettings): string 
   const [w, h] = pageSize(s)
   const f = s.fields
   const values = opSheetValues(d)
+  if (s.hideTokenNumber) values.token = [values.token[0], '']
 
   const column = (keys: PrintField[]) => keys
     .filter(k => f[k])
