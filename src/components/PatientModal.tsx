@@ -1,14 +1,15 @@
 import type { FC } from 'react'
 import Modal from './Modal'
 import phoneIcon from '../assets/icons/phone-icon.svg'
+import { formatAge, formatGender } from '../utils/patient'
 import './PatientModal.css'
 
 interface Patient {
   token: string
   name: string
   phone: string
-  age: number
-  gender: string
+  age: number | null
+  gender: string | null
   avatar: string
   status: string
 }
@@ -33,9 +34,9 @@ const PatientModal: FC<PatientModalProps> = ({ patient, onClose, onCall, onCance
         <div className="modal-meta">
           <span>{patient.phone}</span>
           <span className="meta-dot">•</span>
-          <span>{patient.age} yrs</span>
+          <span>{formatAge(patient.age)}</span>
           <span className="meta-dot">•</span>
-          <span>{patient.gender}</span>
+          <span>{formatGender(patient.gender)}</span>
         </div>
         <div className="modal-actions">
           <button className="modal-btn call-btn" onClick={onCall}>

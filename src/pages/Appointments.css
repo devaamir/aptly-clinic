@@ -820,6 +820,26 @@
   max-width: calc(100vw - 32px);
 }
 
+/* Age or sex not recorded: highlighted in the OP sheet preview only (printing is still allowed) */
+.prn-missing-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.prn-missing-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #FFFAEB;
+  border: 1px solid #FEDF89;
+  color: #B54708;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .sch-confirm-actions > .sch-confirm-gear {
   flex: 0 0 auto;
 }

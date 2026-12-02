@@ -44,9 +44,11 @@ export interface AppointmentDoctor {
   consultationFee: number; profilePicture: string; createdAt: string; updatedAt: string
   specialties: Speciality[]; medicalSystem: MedicalSystem; qualifications: Qualification[]
 }
+// gender and dateOfBirth are optional for clinic (phone) bookings, so they can be null
+export type PatientGender = 'male' | 'female'
 export interface AppointmentPatient {
   id: string; name: string; referenceId: string; phoneNumber: string
-  gender: string; dateOfBirth: string; createdAt: string; updatedAt: string; deletedAt: null | string
+  gender: string | null; dateOfBirth: string | null; createdAt: string; updatedAt: string; deletedAt: null | string
 }
 export interface AppointmentUser { id: string; name: string; phoneNumber: string; emailAddress: string; createdAt: string; updatedAt: string }
 // Session status for a schedule on a given date (backend, 2026-11).
@@ -102,13 +104,23 @@ export interface SwitchContextResponse {
 // Patients
 export interface Patient {
   id: string; name: string; referenceId: string; phoneNumber: string
-  gender: string; dateOfBirth: string; createdAt: string; updatedAt: string; deletedAt: null | string
+  gender: string | null; dateOfBirth: string | null; createdAt: string; updatedAt: string; deletedAt: null | string
   creator: AppointmentUser; creatorRole: string
 }
 export interface PatientsResponse { success: boolean; data: Patient[] }
 export interface PatientSearchResponse { success: boolean; data: Patient[] }
-export interface CreatePatientRequest { name: string; phoneNumber: string; gender: string; dateOfBirth: string }
+// Only name and phoneNumber are required. Leave the others out (or null); never send a placeholder date.
+export interface CreatePatientRequest { name: string; phoneNumber: string; gender?: PatientGender | null; dateOfBirth?: string | null }
 export interface CreatePatientResponse { success: boolean; message: string; data: Patient }
+// PATCH /patients/:id — send only changed fields (at least one); null clears DOB/gender.
+// Any other field (phoneNumber, doctor, token, ...) is rejected with a 400.
+export interface UpdatePatientRequest {
+  appointmentId: string
+  name?: string
+  dateOfBirth?: string | null
+  gender?: PatientGender | null
+}
+export interface UpdatePatientResponse { success: boolean; message?: string; data: Patient }
 
 // Create Appointment
 export interface CreateAppointmentRequest {
@@ -202,7 +214,9 @@ export interface QueueAppointment {
   tokenStatus: string
   createdAt: string
   updatedAt: string
-  patient: { name: string; phoneNumber: string; gender: string; dateOfBirth: string; referenceId?: string }
+  // id and creatorRole are needed for "Edit patient details"; the Edit action is hidden when they're missing
+  creatorRole?: string
+  patient: { id?: string; name: string; phoneNumber: string; gender: string | null; dateOfBirth: string | null; referenceId?: string }
   doctor: { estimateConsultationTime: number }
 }
 export interface ActivePause {

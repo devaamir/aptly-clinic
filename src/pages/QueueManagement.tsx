@@ -7,8 +7,11 @@ import InstantPauseModal from '../components/InstantPauseModal'
 import ScheduledPauseModal from '../components/ScheduledPauseModal'
 import ScheduleAppointmentModal from '../components/ScheduleAppointmentModal'
 import PrintOpSheetModal from '../components/PrintOpSheetModal'
+import EditPatientModal from '../components/EditPatientModal'
+import { ageFromDob, canEditPatient } from '../utils/patient'
+import type { Patient as ApiPatient } from '../services/types'
 import type { OpSheetData } from '../utils/prescriptionPrint'
-import { getDashboard, getDoctorSchedule, subscribeQueue, updateAppointmentStatus, pauseSchedule, cancelSchedulePause, openQueueSession, closeQueueSession } from '../services/api'
+import { getDashboard, getDoctorSchedule, searchPatients, subscribeQueue, updateAppointmentStatus, pauseSchedule, cancelSchedulePause, openQueueSession, closeQueueSession } from '../services/api'
 import type { DoctorSchedule, QueueSSEData, DoctorScheduleSession, QueueScreenState, SessionStatus } from '../services/types'
 import { useAppContext, getTodayIST } from '../context/AppContext'
 import type { TodayDoctor } from '../context/AppContext'
@@ -84,10 +87,12 @@ interface Patient {
   arrival: string
   status: Status
   avatar: string
-  age: number
-  gender: string
-  dateOfBirth: string
+  age: number | null
+  gender: string | null
+  dateOfBirth: string | null
   referenceId?: string
+  patientId?: string     // needed for "Edit patient details"
+  creatorRole?: string   // who booked it; only clinic bookings can be edited
   isSilentConsult?: boolean
 }
 
@@ -333,6 +338,7 @@ const QueueManagement: FC = () => {
   const [toast, setToast] = useState<string | null>(null)
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null)
   const [printData, setPrintData] = useState<OpSheetData | null>(null)
+  const [editingPatient, setEditingPatient] = useState<Patient | null>(null)
   // Tracks which session keys have received at least one SSE message.
   // Until the first message arrives we don't know the real server state,
   // so we must not default to NOT_STARTED.
@@ -351,10 +357,12 @@ const QueueManagement: FC = () => {
         name: a.patient.name,
         phone: a.patient.phoneNumber,
         arrival: new Date(a.createdAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
-        age: new Date().getFullYear() - new Date(a.patient.dateOfBirth).getFullYear(),
+        age: ageFromDob(a.patient.dateOfBirth),
         gender: a.patient.gender,
         dateOfBirth: a.patient.dateOfBirth,
         referenceId: a.patient.referenceId,
+        patientId: a.patient.id,
+        creatorRole: a.creatorRole,
         avatar: userProfileImg,
         status: (a.tokenStatus === 'done' ? 'done' : a.tokenStatus === 'skipped' ? 'skipped' : a.tokenStatus === 'cancelled' ? 'cancelled' : a.tokenStatus === 'ongoing' ? 'ongoing' : 'pending') as Status,
       }))
@@ -463,6 +471,34 @@ const QueueManagement: FC = () => {
 
   const openModal = (p: typeof patients[0]) => setSelectedPatient(p)
   const closeModal = () => setSelectedPatient(null)
+
+  // Edit is offered for pending/skipped tokens. The queue feed may not say who booked the token;
+  // when it doesn't, the button still shows and the backend rejects app bookings (403, shown in the form).
+  const canEditInQueue = (p: Patient) =>
+    (p.status === 'pending' || p.status === 'skipped') &&
+    (p.creatorRole ? canEditPatient(p.creatorRole, p.status) : true) &&
+    !!(p.patientId || p.referenceId)
+
+  // The queue feed may not include the patient's id; find it by phone and match the reference ID
+  const openEditPatient = async (p: Patient) => {
+    closeModal()
+    if (p.patientId) { setEditingPatient(p); return }
+    try {
+      const res = await searchPatients(p.phone)
+      const match = res.data?.find(x => x.referenceId === p.referenceId)
+      if (match) setEditingPatient({ ...p, patientId: match.id })
+      else setToast('Could not find this patient. Please refresh and try again.')
+    } catch {
+      setToast('Could not load patient details. Please try again.')
+    }
+  }
+
+  // Apply an edited patient to every token of theirs in this session; the SSE feed will confirm it
+  const applyPatientUpdate = (u: ApiPatient) => {
+    updatePatients(patients.map(p => (p.patientId ? p.patientId !== u.id : p.referenceId !== u.referenceId) ? p : {
+      ...p, name: u.name, gender: u.gender, dateOfBirth: u.dateOfBirth, age: ageFromDob(u.dateOfBirth),
+    }))
+  }
 
   const handleCancelToken = async () => {
     if (!selectedPatient || (selectedPatient.status !== 'pending' && selectedPatient.status !== 'skipped')) return
@@ -920,6 +956,19 @@ const QueueManagement: FC = () => {
                                 <path d="M6 14h12v7H6z" />
                               </svg>
                             </button>
+                            {canEditInQueue(p) && (
+                              <button
+                                className="qm-icon-btn dots-btn qm-print-btn"
+                                title="Edit patient details"
+                                aria-label="Edit patient details"
+                                onClick={() => openEditPatient(p)}
+                              >
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <path d="M12 20h9" />
+                                  <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                                </svg>
+                              </button>
+                            )}
                             <button className="qm-icon-btn dots-btn" onClick={() => openModal(p)}><img src={dotsIcon} alt="more" /></button>
                           </div>
                         </td>
@@ -1067,6 +1116,16 @@ const QueueManagement: FC = () => {
           onClose={closeModal}
           onCall={() => { window.location.href = `tel:${selectedPatient.phone}`; closeModal() }}
           onCancel={handleCancelToken}
+        />
+      )}
+
+      {editingPatient?.patientId && (
+        <EditPatientModal
+          appointmentId={editingPatient.appointmentId}
+          patient={{ id: editingPatient.patientId, name: editingPatient.name, phoneNumber: editingPatient.phone, gender: editingPatient.gender, dateOfBirth: editingPatient.dateOfBirth }}
+          onClose={() => setEditingPatient(null)}
+          onSaved={u => { applyPatientUpdate(u); setEditingPatient(null); setToast('Patient details updated') }}
+          onConflict={msg => { setEditingPatient(null); setToast(msg); reloadQueue() }}
         />
       )}
     </div>

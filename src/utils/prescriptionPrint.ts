@@ -1,4 +1,5 @@
 import type { CreatedAppointment } from '../services/api'
+import { ageFromDob } from './patient'
 
 // Prints patient details onto a clinic's pre-printed letterhead.
 // Settings are per browser (localStorage) for now — will move to the backend later.
@@ -107,17 +108,12 @@ const pageSize = (s: PrintSettings): [number, number] =>
 const esc = (v: string) =>
   v.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!))
 
-const ageFromDob = (dob: string): string => {
-  if (!dob) return ''
-  const d = new Date(dob)
-  if (isNaN(d.getTime())) return ''
-  const now = new Date()
-  let age = now.getFullYear() - d.getFullYear()
-  if (now < new Date(now.getFullYear(), d.getMonth(), d.getDate())) age--
-  return age >= 0 ? `${age} Y` : ''
+const ageLabel = (dob: string | null): string => {
+  const age = ageFromDob(dob)
+  return age == null ? '' : `${age} Y`
 }
 
-const genderShort = (g: string) => {
+const genderShort = (g: string | null) => {
   const v = (g || '').toLowerCase()
   if (v.startsWith('m')) return 'M'
   if (v.startsWith('f')) return 'F'
@@ -132,8 +128,8 @@ const formatPrintedAt = (d: Date) =>
 export interface OpSheetData {
   name: string
   phoneNumber: string
-  dateOfBirth: string
-  gender: string
+  dateOfBirth: string | null
+  gender: string | null
   patientId?: string
   doctorName: string
   department: string
@@ -153,7 +149,7 @@ export const opSheetFromAppointment = (a: CreatedAppointment): OpSheetData => ({
 
 /** Label + printed value for every field, keyed by field */
 export const opSheetValues = (d: OpSheetData, printedAt: Date = new Date()): Record<PrintField, [string, string]> => {
-  const ageGender = [ageFromDob(d.dateOfBirth), genderShort(d.gender)].filter(Boolean).join(' / ')
+  const ageGender = [ageLabel(d.dateOfBirth), genderShort(d.gender)].filter(Boolean).join(' / ')
   return {
     name: ['Name', d.name],
     ageGender: ['Age / Sex', ageGender || '—'],

@@ -4,6 +4,7 @@ import Modal from './Modal'
 import PrintSettingsPanel from './PrintSettingsPanel'
 import { loadPrintSettings, savePrintSettings, printPrescription, opSheetValues } from '../utils/prescriptionPrint'
 import type { OpSheetData, PrintSettings, PrintField } from '../utils/prescriptionPrint'
+import { ageFromDob } from '../utils/patient'
 import userProfileImg from '../assets/images/user-profile.png'
 import '../pages/Appointments.css'
 
@@ -21,9 +22,13 @@ const PrintOpSheetModal: FC<PrintOpSheetModalProps> = ({ data, onClose }) => {
   const [showSettings, setShowSettings] = useState(false)
   const update = (s: PrintSettings) => { setSettings(s); savePrintSettings(s) }
   const values = opSheetValues(data)
+  // Missing details are only highlighted here; printing is never blocked
+  const ageMissing = ageFromDob(data.dateOfBirth) == null
+  const sexMissing = !data.gender
+  const missing = [ageMissing && 'Age', sexMissing && 'Sex'].filter(Boolean) as string[]
 
   return (
-    <Modal onClose={onClose}>
+    <Modal onClose={onClose} autoSize>
       <div className="prn-modal">
         <div className="sch-header">
           <h2 className="sch-title">Print OP Sheet</h2>
@@ -46,7 +51,14 @@ const PrintOpSheetModal: FC<PrintOpSheetModalProps> = ({ data, onClose }) => {
                 <div key={k}>
                   <div className="sch-confirm-info-row">
                     <span className="sch-confirm-info-label">{k === 'dateSession' ? 'Date & Time' : values[k][0]}</span>
-                    <span className="sch-confirm-info-value">{values[k][1]}</span>
+                    {k === 'ageGender' && missing.length > 0 ? (
+                      <span className="sch-confirm-info-value prn-missing-value">
+                        {values[k][1] !== '—' && <span>{values[k][1]}</span>}
+                        {missing.map(m => <span key={m} className="prn-missing-tag">{m} missing</span>)}
+                      </span>
+                    ) : (
+                      <span className="sch-confirm-info-value">{values[k][1]}</span>
+                    )}
                   </div>
                   {i < DETAIL_FIELDS.length - 1 && <div className="sch-confirm-divider" />}
                 </div>

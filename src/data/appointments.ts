@@ -9,9 +9,15 @@ export interface Appointment {
   phone: string
   gender: string
   dob: string
-  age: number
+  age: number | null  // null when the DOB wasn't given
   date: string
   rawDate: string  // YYYY-MM-DD in IST
+  // Raw API fields used by "Edit patient details"
+  patientId?: string
+  rawGender?: string | null
+  rawDob?: string | null
+  creatorRole?: string
+  tokenStatus?: string
   session: string
   sessionEnded?: boolean  // schedule.sessionStatus === 'ended'
   token: string

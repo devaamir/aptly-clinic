@@ -135,6 +135,9 @@ export const searchPatients = (phoneNumber: string) =>
 export const createPatient = (body: import("./types").CreatePatientRequest) =>
   api.post<import("./types").CreatePatientResponse>("/patients", body);
 
+export const updatePatient = (patientId: string, body: import("./types").UpdatePatientRequest) =>
+  api.patch<import("./types").UpdatePatientResponse>(`/patients/${encodeURIComponent(patientId)}`, body);
+
 export const getDoctors = (medicalCenterId?: string) =>
   api.get<DoctorsResponse>(
     `/doctors/medical-center${

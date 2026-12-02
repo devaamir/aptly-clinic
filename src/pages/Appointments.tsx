@@ -6,11 +6,14 @@ import Badge from '../components/Badge'
 import SlidePanel from '../components/SlidePanel'
 import Modal from '../components/Modal'
 import ScheduleAppointmentModal from '../components/ScheduleAppointmentModal'
+import EditPatientModal from '../components/EditPatientModal'
+import Toast from '../components/Toast'
+import { ageFromDob, canEditPatient, formatAge, formatDob, formatGender } from '../utils/patient'
 import { bookingProps, statusProps } from '../data/appointments'
 import type { Appointment, AptStatus, BookingMethod } from '../data/appointments'
 import { useAppContext } from '../context/AppContext'
 import { getAppointments, updateAppointmentStatus } from '../services/api'
-import type { Appointment as ApiAppointment } from '../services/api'
+import type { Appointment as ApiAppointment, Patient as ApiPatient } from '../services/api'
 import searchIcon from '../assets/icons/search-icon.svg'
 import sortIcon from '../assets/icons/sort-icon.svg'
 import reloadIcon from '../assets/icons/reload-icon.svg'
@@ -33,9 +36,14 @@ const mapApiAppointment = (a: ApiAppointment): Appointment => ({
   patient: a.patient?.name ?? '',
   avatar: userProfileImg,
   phone: a.patient?.phoneNumber ?? '',
-  gender: a.patient?.gender ?? '',
-  dob: a.patient?.dateOfBirth ?? '',
-  age: a.patient?.dateOfBirth ? new Date().getFullYear() - new Date(a.patient.dateOfBirth).getFullYear() : 0,
+  gender: formatGender(a.patient?.gender),
+  dob: formatDob(a.patient?.dateOfBirth),
+  age: ageFromDob(a.patient?.dateOfBirth),
+  patientId: a.patient?.id,
+  rawGender: a.patient?.gender ?? null,
+  rawDob: a.patient?.dateOfBirth ?? null,
+  creatorRole: a.creatorRole,
+  tokenStatus: a.tokenStatus,
   date: new Date(a.appointmentDate + 'T00:00:00+05:30').toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
   rawDate: new Date(a.appointmentDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
   session: a.schedule ? `${to12h(a.schedule.startTime)} – ${to12h(a.schedule.stopTime)}` : '',
@@ -65,6 +73,23 @@ const Appointments: FC = () => {
   const [filterRangeEnd, setFilterRangeEnd] = useState<string | null>(null)
   const [selected, setSelected] = useState<Appointment | null>(null)
   const [showSchedule, setShowSchedule] = useState(false)
+  const [editing, setEditing] = useState<Appointment | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
+
+  // Apply the updated patient to every row for that patient (and the open panel) without a refetch
+  const applyPatientUpdate = (p: ApiPatient) => {
+    const patch = (a: Appointment): Appointment => a.patientId !== p.id ? a : {
+      ...a,
+      patient: p.name,
+      gender: formatGender(p.gender),
+      dob: formatDob(p.dateOfBirth),
+      age: ageFromDob(p.dateOfBirth),
+      rawGender: p.gender,
+      rawDob: p.dateOfBirth,
+    }
+    setAppointments(prev => prev.map(patch))
+    setSelected(prev => prev ? patch(prev) : prev)
+  }
 
   const fetchAppointments = (p = page) => {
     setLoading(true)
@@ -98,8 +123,8 @@ const Appointments: FC = () => {
     try {
       const res = await updateAppointmentStatus(selected.uuid, 'cancelled')
       if (res.success) {
-        setAppointments(prev => prev.map(a => a.uuid === selected.uuid ? { ...a, status: 'Cancelled' as const } : a))
-        setSelected(prev => prev ? { ...prev, status: 'Cancelled' as const } : prev)
+        setAppointments(prev => prev.map(a => a.uuid === selected.uuid ? { ...a, status: 'Cancelled' as const, tokenStatus: 'cancelled' } : a))
+        setSelected(prev => prev ? { ...prev, status: 'Cancelled' as const, tokenStatus: 'cancelled' } : prev)
       }
     } catch { /* silent */ } finally { setCancelLoading(false) }
   }
@@ -229,7 +254,7 @@ const Appointments: FC = () => {
                       </div>
                     </div>
                   </td>
-                  <td className='apt-age'>{a.age}</td>
+                  <td className='apt-age'>{a.age ?? '—'}</td>
                   <td className='apt-date'>{a.date}</td>
                   <td className='apt-session'>
                     {a.session}
@@ -300,7 +325,7 @@ const Appointments: FC = () => {
                 { label: 'Phone Number', value: selected.phone },
                 { label: 'Gender', value: selected.gender },
                 { label: 'Date of Birth', value: selected.dob },
-                { label: 'Age', value: `${selected.age} yrs` },
+                { label: 'Age', value: formatAge(selected.age) },
               ].map((item, i, arr) => (
                 <div key={item.label} className="apt-detail-info-item">
                   <span className="apt-detail-info-label">{item.label}</span>
@@ -368,6 +393,13 @@ const Appointments: FC = () => {
               </div>
             )}
           </div>
+          {selected.patientId && canEditPatient(selected.creatorRole, selected.tokenStatus) && (
+            <div style={{ padding: '16px 0 0' }}>
+              <button className="ip-btn ip-cancel" style={{ width: '100%' }} onClick={() => setEditing(selected)}>
+                Edit Patient Details
+              </button>
+            </div>
+          )}
           {selected.status !== 'Cancelled' && (
             <div style={{ padding: '16px 0 0' }}>
               <button className="ip-btn ip-submit" style={{ width: '100%', background: '#F04438' }} onClick={() => setShowCancelConfirm(true)}>
@@ -394,6 +426,18 @@ const Appointments: FC = () => {
           </div>
         </Modal>
       )}
+
+      {editing?.uuid && editing.patientId && (
+        <EditPatientModal
+          appointmentId={editing.uuid}
+          patient={{ id: editing.patientId, name: editing.patient, phoneNumber: editing.phone, gender: editing.rawGender ?? null, dateOfBirth: editing.rawDob ?? null }}
+          onClose={() => setEditing(null)}
+          onSaved={p => { applyPatientUpdate(p); setEditing(null); setToast('Patient details updated') }}
+          onConflict={msg => { setEditing(null); setSelected(null); setToast(msg); fetchAppointments(page) }}
+        />
+      )}
+
+      {toast && <Toast message={toast} onClose={() => setToast(null)} />}
 
       {showSchedule && (
         <ScheduleAppointmentModal
