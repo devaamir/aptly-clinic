@@ -44,9 +44,11 @@ export interface AppointmentDoctor {
   consultationFee: number; profilePicture: string; createdAt: string; updatedAt: string
   specialties: Speciality[]; medicalSystem: MedicalSystem; qualifications: Qualification[]
 }
+// gender and dateOfBirth are optional for clinic (phone) bookings, so they can be null
+export type PatientGender = 'male' | 'female'
 export interface AppointmentPatient {
   id: string; name: string; referenceId: string; phoneNumber: string
-  gender: string; dateOfBirth: string; createdAt: string; updatedAt: string; deletedAt: null | string
+  gender: string | null; dateOfBirth: string | null; createdAt: string; updatedAt: string; deletedAt: null | string
 }
 export interface AppointmentUser { id: string; name: string; phoneNumber: string; emailAddress: string; createdAt: string; updatedAt: string }
 // Session status for a schedule on a given date (backend, 2026-11).
@@ -102,13 +104,23 @@ export interface SwitchContextResponse {
 // Patients
 export interface Patient {
   id: string; name: string; referenceId: string; phoneNumber: string
-  gender: string; dateOfBirth: string; createdAt: string; updatedAt: string; deletedAt: null | string
+  gender: string | null; dateOfBirth: string | null; createdAt: string; updatedAt: string; deletedAt: null | string
   creator: AppointmentUser; creatorRole: string
 }
 export interface PatientsResponse { success: boolean; data: Patient[] }
 export interface PatientSearchResponse { success: boolean; data: Patient[] }
-export interface CreatePatientRequest { name: string; phoneNumber: string; gender: string; dateOfBirth: string }
+// Only name and phoneNumber are required. Leave the others out (or null); never send a placeholder date.
+export interface CreatePatientRequest { name: string; phoneNumber: string; gender?: PatientGender | null; dateOfBirth?: string | null }
 export interface CreatePatientResponse { success: boolean; message: string; data: Patient }
+// PATCH /patients/:id — send only changed fields (at least one); null clears DOB/gender.
+// Any other field (phoneNumber, doctor, token, ...) is rejected with a 400.
+export interface UpdatePatientRequest {
+  appointmentId: string
+  name?: string
+  dateOfBirth?: string | null
+  gender?: PatientGender | null
+}
+export interface UpdatePatientResponse { success: boolean; message?: string; data: Patient }
 
 // Create Appointment
 export interface CreateAppointmentRequest {
@@ -202,7 +214,9 @@ export interface QueueAppointment {
   tokenStatus: string
   createdAt: string
   updatedAt: string
-  patient: { name: string; phoneNumber: string; gender: string; dateOfBirth: string; referenceId?: string }
+  // id and creatorRole are needed for "Edit patient details"; the Edit action is hidden when they're missing
+  creatorRole?: string
+  patient: { id?: string; name: string; phoneNumber: string; gender: string | null; dateOfBirth: string | null; referenceId?: string }
   doctor: { estimateConsultationTime: number }
 }
 export interface ActivePause {
@@ -359,3 +373,65 @@ export interface GetLeavesParams {
   page?: number
   limit?: number
 }
+
+// ── Doctor Schedules screen (GET /ui/doctor-schedules, date overrides) ──
+export type ScheduleSessionSource = 'weekly' | 'override' | 'one_off'
+export type ScheduleDayStatus = 'available' | 'leave' | 'partial_leave' | 'none'
+
+export interface ScheduleSession {
+  id: string
+  startTime: string            // "HH:mm:ss"
+  stopTime: string
+  tokenLimit: number
+  bookedCount: number
+  remainingTokenCount: number
+  source: ScheduleSessionSource
+  onLeave: boolean
+  sessionStatus: 'live' | 'not_started' | 'ended' | null   // only for today
+}
+
+export interface ScheduleDayLeave {
+  id: string
+  isHalfDay: boolean
+  session: LeaveSession | null
+  status: 'Approved' | 'Pending'
+}
+
+export interface ScheduleDay {
+  date: string                 // "YYYY-MM-DD"
+  dayOfWeek: string            // "Wednesday"
+  status: ScheduleDayStatus
+  leave: ScheduleDayLeave | null
+  sessions: ScheduleSession[]
+}
+
+export interface WeeklyScheduleItem {
+  id: string
+  dayOfWeek: string            // "wednesday"
+  startTime: string
+  stopTime: string
+  tokenLimit: number
+}
+
+export interface ScheduleDoctor {
+  id: string
+  name: string
+  profilePicture: string | null
+  specialty: { id: string; name: string } | null
+  weeklySchedule: WeeklyScheduleItem[]
+  days: ScheduleDay[]
+}
+
+export interface DoctorSchedulesResponse {
+  success: boolean
+  data: { startDate: string; endDate: string; doctors: ScheduleDoctor[] }
+}
+
+export interface DateScheduleRequest {
+  toAdd: { startTime: string; stopTime: string; tokenLimit: number }[]
+  toUpdate: { id: string; startTime: string; stopTime: string; tokenLimit: number }[]
+  toRemove: string[]
+  force: boolean
+}
+
+export interface DateScheduleResponse { success: boolean; message?: string; data: ScheduleDay }

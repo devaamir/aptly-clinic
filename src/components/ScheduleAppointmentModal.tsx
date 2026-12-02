@@ -8,7 +8,8 @@ import { loadPrintSettings, savePrintSettings, printPrescription, opSheetFromApp
 import type { PrintSettings } from '../utils/prescriptionPrint'
 import { useAppContext } from '../context/AppContext'
 import { searchPatients, getDoctors, getDoctorSchedule, createAppointment, createPatient } from '../services/api'
-import type { Patient, AppointmentDoctor, DoctorSchedule, CreatedAppointment } from '../services/api'
+import type { Patient, AppointmentDoctor, DoctorSchedule, CreatedAppointment, CreatePatientRequest } from '../services/api'
+import { ageFromDob, dobFromAge } from '../utils/patient'
 import calendarIcon from '../assets/icons/calendar.svg'
 import doctorProfileImg from '../assets/images/doctor-profile.png'
 import userProfileImg from '../assets/images/user-profile.png'
@@ -133,19 +134,25 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
   const [showPrintSettings, setShowPrintSettings] = useState(false)
   const updatePrintSettings = (s: PrintSettings) => { setPrintSettings(s); savePrintSettings(s) }
 
+  const ageError = !selectedPatient && patientAge.trim() !== '' &&
+    (!Number.isInteger(Number(patientAge)) || Number(patientAge) < 0 || Number(patientAge) > 120)
+    ? 'Enter an age between 0 and 120' : undefined
+
   const handleSubmit = async () => {
-    if (!selectedSession || !selectedDate || !/^[6-9]\d{9}$/.test(patientPhone.trim()) || !patientName.trim()) return
+    if (!selectedSession || !selectedDate || !/^[6-9]\d{9}$/.test(patientPhone.trim()) || !patientName.trim() || ageError) return
     setSubmitLoading(true)
     setSubmitError(null)
     try {
       let patientId = selectedPatient?.id
       if (!patientId) {
-        // Convert age to a DOB (Jan 1 of the birth year) for the backend
-        const dobForBackend = patientAge
-          ? `${new Date().getFullYear() - parseInt(patientAge, 10)}-01-01`
-          : patientDob
-        const pr = await createPatient({ name: patientName, phoneNumber: patientPhone, gender: patientGender, dateOfBirth: dobForBackend })
-        if (!pr.success) return
+        // Only name and phone are required. Age and gender are sent only when filled in;
+        // age becomes a DOB of Jan 1 of the birth year. Never send a placeholder date.
+        const body: CreatePatientRequest = { name: patientName.trim(), phoneNumber: patientPhone }
+        if (patientAge.trim() !== '') body.dateOfBirth = dobFromAge(parseInt(patientAge, 10))
+        else if (patientDob) body.dateOfBirth = patientDob
+        if (patientGender === 'male' || patientGender === 'female') body.gender = patientGender
+        const pr = await createPatient(body)
+        if (!pr.success) { setSubmitError(pr.message || 'Could not add the patient. Please try again.'); return }
         patientId = pr.data.id
       }
       const res = await createAppointment({
@@ -289,15 +296,11 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                                 setSelectedPatient(p)
                                 setPatientPhone(p.phoneNumber)
                                 setPatientName(p.name)
-                                setPatientGender(p.gender)
-                                setPatientDob(p.dateOfBirth)
-                                // Compute age from stored DOB for display
-                                if (p.dateOfBirth) {
-                                  const birthYear = new Date(p.dateOfBirth).getFullYear()
-                                  setPatientAge(String(new Date().getFullYear() - birthYear))
-                                } else {
-                                  setPatientAge('')
-                                }
+                                setPatientGender(p.gender ?? '')
+                                setPatientDob(p.dateOfBirth ?? '')
+                                // Compute age from stored DOB for display (DOB may be missing)
+                                const age = ageFromDob(p.dateOfBirth)
+                                setPatientAge(age == null ? '' : String(age))
                                 setPhoneResults([])
                                 setPhoneDropdownOpen(false)
                               }}>
@@ -317,9 +320,9 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                   </div>
                 </div>
                 <div className="sch-form-row">
-                  <FormField as="select" label="Gender" value={patientGender} options={[{ label: 'Male', value: 'male' }, { label: 'Female', value: 'female' }]} disabled={!!selectedPatient} onChange={e => !selectedPatient && setPatientGender((e.target as HTMLSelectElement).value)} />
+                  <FormField as="select" label="Gender" showRequired={false} value={patientGender} options={[{ label: 'Male', value: 'male' }, { label: 'Female', value: 'female' }]} disabled={!!selectedPatient} onChange={e => !selectedPatient && setPatientGender((e.target as HTMLSelectElement).value)} />
                   <div ref={ageFieldRef}>
-                    <FormField label="Age" placeholder="Enter age" type="number" value={patientAge} readOnly={!!selectedPatient} onChange={e => !selectedPatient && setPatientAge((e.target as HTMLInputElement).value)} />
+                    <FormField label="Age" placeholder={selectedPatient ? '—' : 'Enter age'} type="number" min={0} max={120} showRequired={false} value={patientAge} error={ageError} readOnly={!!selectedPatient} onChange={e => !selectedPatient && setPatientAge((e.target as HTMLInputElement).value)} />
                   </div>
                 </div>
                 <h3 className="sch-section-title">Doctor Assign</h3>
@@ -452,7 +455,7 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                   )}
                   <div className="ip-actions" style={{ padding: '16px 24px' }}>
                     <button className="ip-btn ip-cancel" onClick={onClose}>Cancel</button>
-                    <button className="ip-btn ip-submit" onClick={handleSubmit} disabled={submitLoading || !/^[6-9]\d{9}$/.test(patientPhone.trim()) || !patientName.trim() || !selectedDoctor || !selectedSession || !!blockReason}>
+                    <button className="ip-btn ip-submit" onClick={handleSubmit} disabled={submitLoading || !/^[6-9]\d{9}$/.test(patientPhone.trim()) || !patientName.trim() || !!ageError || !selectedDoctor || !selectedSession || !!blockReason}>
                       {submitLoading ? 'Submitting...' : 'Submit'}
                     </button>
                   </div>
