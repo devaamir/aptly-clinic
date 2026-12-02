@@ -11,6 +11,8 @@ import DoctorProfile from './DoctorProfile'
 import type { DoctorDetail } from '../services/types'
 import Modal from '../components/Modal'
 import LeaveManagement from './LeaveManagement'
+import DoctorSchedules from './DoctorSchedules'
+import scheduleIcon from '../assets/icons/calendar.svg'
 import Specialties from './Specialties'
 import Settings from './Settings'
 import dashboardIcon from '../assets/icons/dashboard-icon.svg'
@@ -36,7 +38,7 @@ import { switchContext, getContexts } from '../services/api'
 import { useAppContext } from '../context/AppContext'
 import './Dashboard.css'
 
-type ActivePage = 'Dashboard' | 'Queue Management' | 'Appointments' | 'Instant Appointment' | 'Patients' | 'Doctors' | 'Leave Management' | 'Staff' | 'Finance' | 'Facilities' | 'Medical Records' | 'Lab Results' | 'Analytics' | 'Settings'
+type ActivePage = 'Dashboard' | 'Queue Management' | 'Appointments' | 'Instant Appointment' | 'Patients' | 'Doctors' | 'Doctor Schedules' | 'Leave Management' | 'Staff' | 'Finance' | 'Facilities' | 'Medical Records' | 'Lab Results' | 'Analytics' | 'Settings'
 
 interface Doctor { id: string; doctorUuid: string; name: string; avatar: string; specialty: string; phone: string; email: string; experience: string; status: 'Active' | 'Inactive' }
 
@@ -46,6 +48,7 @@ const allNavItems: { label: ActivePage; icon: string; excludeRoles?: string[] }[
   { label: 'Appointments', icon: appointmentIcon },
   { label: 'Patients', icon: patientsIcon },
   { label: 'Doctors', icon: doctorsIcon, excludeRoles: ['doctor'] },
+  { label: 'Doctor Schedules', icon: scheduleIcon, excludeRoles: ['doctor'] },
   { label: 'Leave Management', icon: leaveIcon },
   { label: 'Instant Appointment', icon: instantAppointmentIcon },
   { label: 'Staff', icon: staffIcon },
@@ -226,6 +229,7 @@ const Dashboard: FC = () => {
         {activePage === 'Patients' && <Patients />}
         {activePage === 'Doctors' && !viewDoctor && <Doctors onViewProfile={d => navigate('Doctors', d)} />}
         {activePage === 'Doctors' && viewDoctor && <DoctorProfile doctor={viewDoctor} onBack={() => navigate('Doctors')} onEdit={updated => setViewDoctor(updated)} />}
+        {activePage === 'Doctor Schedules' && <DoctorSchedules />}
         {activePage === 'Leave Management' && <LeaveManagement />}
         {activePage === 'Settings' && <Settings />}
       </main>

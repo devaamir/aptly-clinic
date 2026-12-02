@@ -4,6 +4,7 @@ import Badge from '../components/Badge'
 import Modal from '../components/Modal'
 import FormField from '../components/FormField'
 import DoctorFormModal from '../components/DoctorFormModal'
+import ModifyScheduleModal from '../components/ModifyScheduleModal'
 import type { DoctorDetail } from '../services/types'
 import { updateDoctorSchedule } from '../services/api'
 import doctorProfileImg from '../assets/images/doctor-profile.png'
@@ -52,70 +53,6 @@ const DoctorProfile: FC<DoctorProfileProps> = ({ doctor, onBack, onEdit }) => {
   })
 
   const [showModify, setShowModify] = useState(false)
-
-  type ShiftRow = { id?: string; startTime: string; stopTime: string; tokenLimit: number }
-  const initShifts = () => Object.fromEntries(
-    DAYS.map(day => [day, allSchedules
-      .filter(s => s.dayOfWeek.toLowerCase() === day.toLowerCase())
-      .map(s => ({ id: s.id, startTime: s.startTime.slice(0, 5), stopTime: s.stopTime.slice(0, 5), tokenLimit: s.tokenLimit }))
-    ])
-  )
-  const [dayToggles, setDayToggles] = useState<Record<string, boolean>>(
-    Object.fromEntries(weekSchedule.map(d => [d.day, d.sessions.length > 0]))
-  )
-  const [dayShifts, setDayShifts] = useState<Record<string, ShiftRow[]>>(initShifts)
-  const [saveLoading, setSaveLoading] = useState(false)
-  const [scheduleError, setScheduleError] = useState('')
-
-  const addShift = (day: string) =>
-    setDayShifts(p => ({ ...p, [day]: [...p[day], { startTime: '09:00', stopTime: '17:00', tokenLimit: 20 }] }))
-
-  const removeShift = (day: string, idx: number) => {
-    const remaining = dayShifts[day].filter((_, i) => i !== idx)
-    setDayShifts(p => ({ ...p, [day]: remaining }))
-    if (remaining.length === 0) setDayToggles(p => ({ ...p, [day]: false }))
-  }
-
-  const updateShift = (day: string, idx: number, field: keyof ShiftRow, value: string | number) =>
-    setDayShifts(p => ({ ...p, [day]: p[day].map((s, i) => i === idx ? { ...s, [field]: value } : s) }))
-
-  const handleSaveSchedule = async () => {
-    const originalIds = new Set(allSchedules.map(s => s.id))
-    const toAdd: { dayOfWeek: string; startTime: string; stopTime: string; tokenLimit: number }[] = []
-    const toUpdate: { id: string; startTime: string; stopTime: string; tokenLimit: number }[] = []
-    const keptIds = new Set<string>()
-
-    DAYS.forEach(day => {
-      if (!dayToggles[day]) return
-      dayShifts[day].forEach(s => {
-        const startTime = s.startTime + ':00'
-        const stopTime = s.stopTime + ':00'
-        if (s.id) {
-          keptIds.add(s.id)
-          toUpdate.push({ id: s.id, startTime, stopTime, tokenLimit: s.tokenLimit })
-        } else {
-          toAdd.push({ dayOfWeek: day.toLowerCase(), startTime, stopTime, tokenLimit: s.tokenLimit })
-        }
-      })
-    })
-
-    const toRemove = [...originalIds].filter(id => !keptIds.has(id))
-
-    setSaveLoading(true)
-    setScheduleError('')
-    try {
-      const response = await updateDoctorSchedule(doctor.id, { toAdd, toUpdate, toRemove, force: false })
-      if (response.success) {
-        if (doctor.medicalCenters?.[0]) doctor.medicalCenters[0].schedules = response.data ?? []
-        setDayShifts(initShifts())
-        setShowModify(false)
-      }
-    } catch (err: any) {
-      const raw: string = err.response?.data?.message || 'Failed to save schedule. Please try again.'
-      const formatted = raw.replace(/\b(\d{2}:\d{2}):\d{2}\b/g, (_, hm) => to12Hour(hm))
-      setScheduleError(formatted)
-    } finally { setSaveLoading(false) }
-  }
 
   return (
     <div className="dp-container">
@@ -212,12 +149,7 @@ const DoctorProfile: FC<DoctorProfileProps> = ({ doctor, onBack, onEdit }) => {
           <div className="dp-schedule-tab">
             <div className="dp-schedule-tab-header">
               <span className="dp-schedule-tab-title">This Week's Schedule</span>
-              <button className="dp-modify-btn" onClick={() => {
-                  setDayShifts(initShifts())
-                  setDayToggles(Object.fromEntries(weekSchedule.map(d => [d.day, d.sessions.length > 0])))
-                  setScheduleError('')
-                  setShowModify(true)
-                }}>Modify Schedule</button>
+              <button className="dp-modify-btn" onClick={() => setShowModify(true)}>Modify Schedule</button>
             </div>
             <div className="dp-week-grid">
               {weekSchedule.map(item => (
@@ -294,72 +226,18 @@ const DoctorProfile: FC<DoctorProfileProps> = ({ doctor, onBack, onEdit }) => {
       )}
 
       {showModify && (
-        <Modal onClose={() => { setShowModify(false); setScheduleError('') }} autoSize>
-          <div style={{ width: 520 }}>
-            <div className="sch-header">
-              <h2 className="sch-title">Modify Schedule</h2>
-              <button className="sch-close" onClick={() => { setShowModify(false); setScheduleError('') }}>✕</button>
-            </div>
-            <div className="sch-divider" />
-            <div className="modal-body-scroll">
-              <div className="sch-body">
-                {scheduleError && (
-                  <div style={{ color: '#F04438', background: '#FEF3F2', padding: '10px 14px', borderRadius: 8, marginBottom: 16, fontSize: 13 }}>
-                    {scheduleError}
-                  </div>
-                )}
-                {weekSchedule.map(item => (
-                  <div key={item.day} className="dp-modify-day-row">
-                    <div className="dp-modify-day-left">
-                      <button
-                        className={`dp-toggle ${dayToggles[item.day] ? 'on' : ''}`}
-                        onClick={() => {
-                          const turningOn = !dayToggles[item.day]
-                          setDayToggles(p => ({ ...p, [item.day]: turningOn }))
-                          if (turningOn && dayShifts[item.day].length === 0) {
-                            addShift(item.day)
-                          }
-                        }}
-                      ><span className="dp-toggle-thumb" /></button>
-                      <div className="dp-modify-day-name">{item.day}</div>
-                      {dayToggles[item.day] && (
-                        <button className="dp-add-shift-btn" onClick={() => addShift(item.day)}>+ Add Shift</button>
-                      )}
-                    </div>
-                    {dayToggles[item.day] && dayShifts[item.day].length > 0 && (
-                      <div className="dp-modify-sessions">
-                        {dayShifts[item.day].map((s, si) => (
-                          <div key={si} className="dp-modify-session-item">
-                            <div className="dp-modify-inputs">
-                              <div className="dp-modify-input-group">
-                                <label className="dp-modify-input-label">Start Time</label>
-                                <input type="time" className="dp-modify-input" value={s.startTime} onChange={e => updateShift(item.day, si, 'startTime', e.target.value)} />
-                              </div>
-                              <div className="dp-modify-input-group">
-                                <label className="dp-modify-input-label">End Time</label>
-                                <input type="time" className="dp-modify-input" value={s.stopTime} onChange={e => updateShift(item.day, si, 'stopTime', e.target.value)} />
-                              </div>
-                              <div className="dp-modify-input-group">
-                                <label className="dp-modify-input-label">Max Tokens</label>
-                                <input type="number" className="dp-modify-input" value={s.tokenLimit} min={1} onChange={e => updateShift(item.day, si, 'tokenLimit', Number(e.target.value))} />
-                              </div>
-                              <button className="dp-remove-shift-btn" onClick={() => removeShift(item.day, si)}>Remove</button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-            <div className="sch-divider" />
-            <div className="ip-actions" style={{ padding: '16px 24px' }}>
-              <button className="ip-btn ip-cancel" onClick={() => { setShowModify(false); setScheduleError('') }}>Cancel</button>
-              <button className="ip-btn ip-submit" onClick={handleSaveSchedule} disabled={saveLoading}>{saveLoading ? 'Saving...' : 'Save Changes'}</button>
-            </div>
-          </div>
-        </Modal>
+        <ModifyScheduleModal
+          schedules={allSchedules}
+          subtitle={doctor.name}
+          onClose={() => setShowModify(false)}
+          onSave={async body => {
+            const response = await updateDoctorSchedule(doctor.id, body)
+            if (response.success) {
+              if (doctor.medicalCenters?.[0]) doctor.medicalCenters[0].schedules = response.data ?? []
+              setShowModify(false)
+            }
+          }}
+        />
       )}
     </div>
   )

@@ -373,3 +373,65 @@ export interface GetLeavesParams {
   page?: number
   limit?: number
 }
+
+// ── Doctor Schedules screen (GET /ui/doctor-schedules, date overrides) ──
+export type ScheduleSessionSource = 'weekly' | 'override' | 'one_off'
+export type ScheduleDayStatus = 'available' | 'leave' | 'partial_leave' | 'none'
+
+export interface ScheduleSession {
+  id: string
+  startTime: string            // "HH:mm:ss"
+  stopTime: string
+  tokenLimit: number
+  bookedCount: number
+  remainingTokenCount: number
+  source: ScheduleSessionSource
+  onLeave: boolean
+  sessionStatus: 'live' | 'not_started' | 'ended' | null   // only for today
+}
+
+export interface ScheduleDayLeave {
+  id: string
+  isHalfDay: boolean
+  session: LeaveSession | null
+  status: 'Approved' | 'Pending'
+}
+
+export interface ScheduleDay {
+  date: string                 // "YYYY-MM-DD"
+  dayOfWeek: string            // "Wednesday"
+  status: ScheduleDayStatus
+  leave: ScheduleDayLeave | null
+  sessions: ScheduleSession[]
+}
+
+export interface WeeklyScheduleItem {
+  id: string
+  dayOfWeek: string            // "wednesday"
+  startTime: string
+  stopTime: string
+  tokenLimit: number
+}
+
+export interface ScheduleDoctor {
+  id: string
+  name: string
+  profilePicture: string | null
+  specialty: { id: string; name: string } | null
+  weeklySchedule: WeeklyScheduleItem[]
+  days: ScheduleDay[]
+}
+
+export interface DoctorSchedulesResponse {
+  success: boolean
+  data: { startDate: string; endDate: string; doctors: ScheduleDoctor[] }
+}
+
+export interface DateScheduleRequest {
+  toAdd: { startTime: string; stopTime: string; tokenLimit: number }[]
+  toUpdate: { id: string; startTime: string; stopTime: string; tokenLimit: number }[]
+  toRemove: string[]
+  force: boolean
+}
+
+export interface DateScheduleResponse { success: boolean; message?: string; data: ScheduleDay }

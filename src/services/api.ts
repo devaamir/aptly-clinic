@@ -399,6 +399,34 @@ export interface DashboardData {
   }[];
 }
 
+// Doctor Schedules screen
+export const getDoctorSchedules = (params: {
+  startDate: string
+  endDate: string
+  medicalCenterId?: string
+  specialtyId?: string
+  doctorId?: string
+  search?: string
+}) => {
+  const query = new URLSearchParams()
+  Object.entries(params).forEach(([k, v]) => { if (v) query.set(k, v) })
+  return api.get<import("./types").DoctorSchedulesResponse>(`/ui/doctor-schedules?${query.toString()}`)
+}
+
+// Change sessions for one date only
+export const updateDoctorScheduleForDate = (
+  doctorId: string,
+  date: string,
+  body: import("./types").DateScheduleRequest
+) =>
+  api.put<import("./types").DateScheduleResponse>(`/doctors/${doctorId}/schedule/date/${date}`, body)
+
+// Reset one date back to the regular weekly schedule
+export const resetDoctorScheduleForDate = (doctorId: string, date: string, force = false) =>
+  api.delete<import("./types").DateScheduleResponse>(
+    `/doctors/${doctorId}/schedule/date/${date}${force ? "?force=true" : ""}`
+  )
+
 export const getDashboard = (medicalCenterId: string) =>
   api.get<{ success: boolean; data: DashboardData }>(
     `/ui/dashboard?medicalCenterId=${medicalCenterId}`
