@@ -1,6 +1,6 @@
 import type { FC } from 'react'
 import { useState, useRef, useEffect } from 'react'
-import PageHeader from '../components/PageHeader'
+import DoctorSchedules from './DoctorSchedules'
 import InputBox from '../components/InputBox'
 import Modal from '../components/Modal'
 import DoctorFormModal from '../components/DoctorFormModal'
@@ -48,7 +48,14 @@ const statusProps = {
   Inactive: { bgColor: '#F2F4F7', textColor: '#344054', dotColor: '#636A79' },
 }
 
-const Doctors: FC<{ onViewProfile: (d: DoctorDetail) => void }> = ({ onViewProfile }) => {
+export type DoctorsTab = 'Doctors' | 'Schedules'
+const TABS: DoctorsTab[] = ['Doctors', 'Schedules']
+
+const Doctors: FC<{
+  onViewProfile: (d: DoctorDetail) => void
+  tab: DoctorsTab
+  onTabChange: (t: DoctorsTab) => void
+}> = ({ onViewProfile, tab, onTabChange }) => {
   const { activeContext } = useAppContext()
   const [doctors, setDoctors] = useState<Doctor[]>([])
   const [loading, setLoading] = useState(true)
@@ -58,6 +65,7 @@ const Doctors: FC<{ onViewProfile: (d: DoctorDetail) => void }> = ({ onViewProfi
   const [deleteTarget, setDeleteTarget] = useState<Doctor | null>(null)
   const [deleteLoading, setDeleteLoading] = useState(false)
   const [openMenuId, setOpenMenuId] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
   const menuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -76,7 +84,7 @@ const Doctors: FC<{ onViewProfile: (d: DoctorDetail) => void }> = ({ onViewProfi
       .then(res => { if (res.success) setDoctors(res.data.map(mapDoctor)) })
       .catch(() => {})
       .finally(() => setLoading(false))
-  }, [activeContext?.medicalCenter.id])
+  }, [activeContext?.medicalCenter.id, reloadKey])
 
   const handleDelete = async () => {
     if (!deleteTarget) return
@@ -94,32 +102,53 @@ const Doctors: FC<{ onViewProfile: (d: DoctorDetail) => void }> = ({ onViewProfi
     d.specialty.toLowerCase().includes(searchQuery.toLowerCase())
   )
 
+  const tabs = (
+    <div className="doc-tabs" role="tablist" aria-label="Doctors sections">
+      {TABS.map(t => (
+        <button
+          key={t}
+          role="tab"
+          aria-selected={tab === t}
+          className={`doc-tab${tab === t ? ' active' : ''}`}
+          onClick={() => onTabChange(t)}
+        >
+          {t}
+        </button>
+      ))}
+    </div>
+  )
+
+  if (tab === 'Schedules') {
+    return (
+      <div className="doc-container doc-container--scroll">
+        <div className="doc-header">{tabs}</div>
+        <DoctorSchedules embedded />
+      </div>
+    )
+  }
+
   return (
     <div className="doc-container">
-      <PageHeader
-        title="Doctors"
-        actions={
-          <div className="doc-actions">
-            <div className="doc-search">
-              <InputBox
-                type="text"
-                placeholder="Search doctor..."
-                leftIcon={<img src={searchIcon} alt="" />}
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                rightIcon={searchQuery ? <span className="doc-search-clear" onClick={() => setSearchQuery('')}>✕</span> : undefined}
-              />
-            </div>
-            {/* <button className="doc-icon-btn"><img src={upDownArrow} alt="order" /></button> */}
-            {/* <button className="doc-icon-btn"><img src={sortIcon} alt="sort" /></button> */}
-            <button className="doc-icon-btn"><img src={reloadIcon} alt="reload" /></button>
-            <button className="doc-add-btn" onClick={() => setShowAdd(true)}>
-              <img src={addIcon} alt="" style={{ width: 16, height: 16 }} />
-              Add Doctor
-            </button>
+      <div className="doc-header">
+        {tabs}
+        <div className="doc-actions">
+          <div className="doc-search">
+            <InputBox
+              type="text"
+              placeholder="Search doctor..."
+              leftIcon={<img src={searchIcon} alt="" />}
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              rightIcon={searchQuery ? <span className="doc-search-clear" onClick={() => setSearchQuery('')}>✕</span> : undefined}
+            />
           </div>
-        }
-      />
+          <button className="doc-icon-btn" onClick={() => setReloadKey(k => k + 1)} aria-label="Reload" title="Reload"><img src={reloadIcon} alt="" /></button>
+          <button className="doc-add-btn" onClick={() => setShowAdd(true)}>
+            <img src={addIcon} alt="" style={{ width: 16, height: 16 }} />
+            Add Doctor
+          </button>
+        </div>
+      </div>
 
       <div className="doc-main-card doc-table-card">
         {loading ? (
