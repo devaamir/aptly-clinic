@@ -132,6 +132,19 @@ export const searchPatients = (phoneNumber: string) =>
     `/patients?phoneNumber=${encodeURIComponent(phoneNumber)}`
   );
 
+// OP sheet print settings, one set per clinic (the clinic in the token).
+// GET returns data: null when the clinic has never saved any. PUT is manager-only and replaces everything.
+export const getPrintSettings = () =>
+  api.get<{ success: boolean; data: import("../utils/prescriptionPrint").PrintSettings | null }>(
+    "/clinics/me/print-settings"
+  );
+
+export const updatePrintSettings = (body: import("../utils/prescriptionPrint").PrintSettings) =>
+  api.put<{ success: boolean; data: import("../utils/prescriptionPrint").PrintSettings }>(
+    "/clinics/me/print-settings",
+    body
+  );
+
 export const createPatient = (body: import("./types").CreatePatientRequest) =>
   api.post<import("./types").CreatePatientResponse>("/patients", body);
 

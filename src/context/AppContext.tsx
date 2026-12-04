@@ -3,6 +3,7 @@ import { createContext, useContext, useState, useEffect, useCallback } from 'rea
 import type { UserContext, UserMedicalCenter, Speciality, MedicalSystem, Qualification, SwitchContextResponse } from '../services/types'
 import { getSpecialties, getMedicalSystems, getQualifications } from '../services/api'
 import type { DashboardData } from '../services/api'
+import { resolvePrintSettings } from '../utils/prescriptionPrint'
 
 export type TodayDoctor = DashboardData['todayDoctors'][number]
 
@@ -80,6 +81,15 @@ export const AppProvider: FC<{ children: ReactNode }> = ({ children }) => {
     getMedicalSystems().then(r => { if (r.success) setMedicalSystems(r.data) }).catch(() => {})
     getQualifications().then(r => { if (r.success) setQualifications(r.data) }).catch(() => {})
   }, [accessToken])
+
+  // After a manager logs in or switches clinic, upload this browser's old print settings
+  // once if the clinic has none on the server yet (see resolvePrintSettings)
+  const activeClinicId = activeContext?.medicalCenter?.id
+  const activeRole = activeContext?.role
+  useEffect(() => {
+    if (!accessToken || !activeClinicId || activeRole !== 'medical-center-manager') return
+    resolvePrintSettings(activeClinicId, true).catch(() => {})
+  }, [accessToken, activeClinicId, activeRole])
 
   const setTokens = (access: string, refresh: string) => {
     setAccessToken(access)

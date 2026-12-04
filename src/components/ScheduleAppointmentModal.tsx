@@ -4,8 +4,8 @@ import Modal from './Modal'
 import FormField from './FormField'
 import Badge from './Badge'
 import PrintSettingsPanel from './PrintSettingsPanel'
-import { loadPrintSettings, savePrintSettings, printPrescription, opSheetFromAppointment } from '../utils/prescriptionPrint'
-import type { PrintSettings } from '../utils/prescriptionPrint'
+import { printPrescription, opSheetFromAppointment } from '../utils/prescriptionPrint'
+import { usePrintSettings } from '../hooks/usePrintSettings'
 import { useAppContext } from '../context/AppContext'
 import { searchPatients, getDoctors, getDoctorSchedule, createAppointment, createPatient } from '../services/api'
 import type { Patient, AppointmentDoctor, DoctorSchedule, CreatedAppointment, CreatePatientRequest } from '../services/api'
@@ -130,9 +130,8 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [createdAppointment, setCreatedAppointment] = useState<CreatedAppointment | null>(null)
 
-  const [printSettings, setPrintSettings] = useState<PrintSettings>(loadPrintSettings)
+  const { settings: printSettings, update: updatePrintSettings, canEdit: canEditPrintSettings, saveError: printSaveError } = usePrintSettings()
   const [showPrintSettings, setShowPrintSettings] = useState(false)
-  const updatePrintSettings = (s: PrintSettings) => { setPrintSettings(s); savePrintSettings(s) }
 
   const ageError = !selectedPatient && patientAge.trim() !== '' &&
     (!Number.isInteger(Number(patientAge)) || Number(patientAge) < 0 || Number(patientAge) > 120)
@@ -206,8 +205,8 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                   <div className="sch-confirm-phone">+91 {createdAppointment?.patient.phoneNumber ?? '—'}</div>
                 </div>
               </div>
-              {showPrintSettings ? (
-                <PrintSettingsPanel settings={printSettings} onChange={updatePrintSettings} />
+              {canEditPrintSettings && showPrintSettings ? (
+                <PrintSettingsPanel settings={printSettings} onChange={updatePrintSettings} error={printSaveError} />
               ) : (
               <div className="sch-confirm-info-list">
                 {[
@@ -233,12 +232,14 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                     disabled={!createdAppointment}
                     onClick={() => createdAppointment && printPrescription(opSheetFromAppointment(createdAppointment), printSettings)}
                   >Print</button>
-                  <button
-                    className={`sch-confirm-btn sch-confirm-btn--secondary sch-confirm-gear${showPrintSettings ? ' active' : ''}`}
-                    title="Print settings"
-                    aria-label="Print settings"
-                    onClick={() => setShowPrintSettings(v => !v)}
-                  >⚙</button>
+                  {canEditPrintSettings && (
+                    <button
+                      className={`sch-confirm-btn sch-confirm-btn--secondary sch-confirm-gear${showPrintSettings ? ' active' : ''}`}
+                      title="Print settings"
+                      aria-label="Print settings"
+                      onClick={() => setShowPrintSettings(v => !v)}
+                    >⚙</button>
+                  )}
                 </div>
                 <button className="sch-confirm-btn sch-confirm-btn--secondary" onClick={onNext}>Next</button>
                 <button className="sch-confirm-done" onClick={onClose}>Done</button>

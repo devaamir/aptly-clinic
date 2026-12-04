@@ -977,6 +977,12 @@
   font-family: inherit;
 }
 
+.prn-save-error {
+  font-size: 12px;
+  font-weight: 500;
+  color: #D92D20;
+}
+
 .sch-confirm-btn:disabled {
   color: #a0a5b1;
   border-color: #e2e4e9;
