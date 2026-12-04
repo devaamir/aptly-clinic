@@ -1,6 +1,6 @@
 import type { CreatedAppointment } from '../services/api'
 import { getPrintSettings, updatePrintSettings } from '../services/api'
-import { ageFromDob } from './patient'
+import { ageFromDob, ageMonthsFromDob } from './patient'
 
 // Prints patient details onto a clinic's pre-printed letterhead.
 // Settings are stored on the server, one set per clinic (see resolvePrintSettings).
@@ -229,7 +229,8 @@ const esc = (v: string) =>
 
 const ageLabel = (dob: string | null): string => {
   const age = ageFromDob(dob)
-  return age == null ? '' : `${age} Y`
+  if (age == null) return ''
+  return age >= 1 ? `${age} Y` : `${ageMonthsFromDob(dob) ?? 0} Mo`   // babies: "8 Mo"; not "M", which reads as Male
 }
 
 const genderShort = (g: string | null) => {

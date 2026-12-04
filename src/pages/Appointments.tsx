@@ -8,7 +8,7 @@ import Modal from '../components/Modal'
 import ScheduleAppointmentModal from '../components/ScheduleAppointmentModal'
 import EditPatientModal from '../components/EditPatientModal'
 import Toast from '../components/Toast'
-import { ageFromDob, canEditPatient, formatAge, formatDob, formatGender } from '../utils/patient'
+import { ageFromDob, ageShortFromDob, ageTextFromDob, canEditPatient, formatDob, formatGender } from '../utils/patient'
 import { bookingProps, statusProps } from '../data/appointments'
 import type { Appointment, AptStatus, BookingMethod } from '../data/appointments'
 import { useAppContext } from '../context/AppContext'
@@ -254,7 +254,7 @@ const Appointments: FC = () => {
                       </div>
                     </div>
                   </td>
-                  <td className='apt-age'>{a.age ?? '—'}</td>
+                  <td className='apt-age'>{ageShortFromDob(a.rawDob)}</td>
                   <td className='apt-date'>{a.date}</td>
                   <td className='apt-session'>
                     {a.session}
@@ -325,7 +325,7 @@ const Appointments: FC = () => {
                 { label: 'Phone Number', value: selected.phone },
                 { label: 'Gender', value: selected.gender },
                 { label: 'Date of Birth', value: selected.dob },
-                { label: 'Age', value: formatAge(selected.age) },
+                { label: 'Age', value: ageTextFromDob(selected.rawDob) },
               ].map((item, i, arr) => (
                 <div key={item.label} className="apt-detail-info-item">
                   <span className="apt-detail-info-label">{item.label}</span>

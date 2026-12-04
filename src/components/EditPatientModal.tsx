@@ -4,7 +4,7 @@ import Modal from './Modal'
 import FormField from './FormField'
 import { updatePatient } from '../services/api'
 import type { Patient, PatientGender, UpdatePatientRequest } from '../services/types'
-import { ageFromDob, dobFromAge } from '../utils/patient'
+import { AGE_INPUT_ERROR, MAX_AGE, ageInputFromDob, dobFromAgeInput, parseAgeInput } from '../utils/patient'
 import './InstantPauseModal.css'
 // sch-* modal styles are shared from the Appointments page
 import '../pages/Appointments.css'
@@ -31,14 +31,13 @@ interface EditPatientModalProps {
 type FieldErrors = Partial<Record<'name' | 'age' | 'gender', string>>
 type ApiError = { response?: { status?: number; data?: { message?: string; errors?: { field: string; message: string }[] } } }
 
-const MAX_AGE = 120
-
 const EditPatientModal: FC<EditPatientModalProps> = ({ patient, appointmentId, onClose, onSaved, onConflict }) => {
-  const initialAge = ageFromDob(patient.dateOfBirth)
+  // "25", or "0.8" for a baby of 8 months (the part after the dot is months)
+  const initialAge = ageInputFromDob(patient.dateOfBirth)
   const initialGender = patient.gender === 'male' || patient.gender === 'female' ? patient.gender : ''
 
   const [name, setName] = useState(patient.name)
-  const [age, setAge] = useState(initialAge == null ? '' : String(initialAge))
+  const [age, setAge] = useState(initialAge)
   const [gender, setGender] = useState<PatientGender | ''>(initialGender)
   const [errors, setErrors] = useState<FieldErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
@@ -48,9 +47,11 @@ const EditPatientModal: FC<EditPatientModalProps> = ({ patient, appointmentId, o
   const buildChanges = (): Omit<UpdatePatientRequest, 'appointmentId'> => {
     const changes: Omit<UpdatePatientRequest, 'appointmentId'> = {}
     if (name.trim() !== patient.name) changes.name = name.trim()
-    const ageNum = age.trim() === '' ? null : Number(age)
     // Only touch the DOB when the age itself changed, so an exact DOB isn't overwritten by Jan 1
-    if (ageNum !== initialAge) changes.dateOfBirth = ageNum == null ? null : dobFromAge(ageNum)
+    const typed = age.trim() === '' ? null : parseAgeInput(age)
+    const before = initialAge === '' ? null : parseAgeInput(initialAge)
+    const same = typed && before ? typed.years === before.years && typed.months === before.months : typed === before
+    if (!same && (typed || age.trim() === '')) changes.dateOfBirth = typed ? dobFromAgeInput(typed) : null
     if (gender !== initialGender) changes.gender = gender || null
     return changes
   }
@@ -59,8 +60,7 @@ const EditPatientModal: FC<EditPatientModalProps> = ({ patient, appointmentId, o
     const e: FieldErrors = {}
     if (!name.trim()) e.name = 'Name is required'
     if (age.trim() !== '') {
-      const n = Number(age)
-      if (!Number.isInteger(n) || n < 0 || n > MAX_AGE) e.age = `Enter an age between 0 and ${MAX_AGE}`
+      if (!parseAgeInput(age)) e.age = AGE_INPUT_ERROR
     }
     return e
   }
@@ -139,6 +139,9 @@ const EditPatientModal: FC<EditPatientModalProps> = ({ patient, appointmentId, o
               type="number"
               min={0}
               max={MAX_AGE}
+              step="any"
+              inputMode="decimal"
+              title="Years, or years.months (0.8 = 8 months)"
               showRequired={false}
               value={age}
               error={errors.age}
