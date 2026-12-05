@@ -8,8 +8,11 @@ import ScheduledPauseModal from '../components/ScheduledPauseModal'
 import ScheduleAppointmentModal from '../components/ScheduleAppointmentModal'
 import PrintOpSheetModal from '../components/PrintOpSheetModal'
 import EditPatientModal from '../components/EditPatientModal'
+import PaymentToggle from '../components/PaymentToggle'
+import { usePaymentPermission } from '../hooks/usePaymentPermission'
+import { PAYMENT_METHODS, formatRupees, isPaid, methodLabel, pickPayment } from '../utils/payment'
 import { ageFromDob, canEditPatient } from '../utils/patient'
-import type { Patient as ApiPatient } from '../services/types'
+import type { Patient as ApiPatient, PaymentInfo, PaymentSummary } from '../services/types'
 import type { OpSheetData } from '../utils/prescriptionPrint'
 import { getDashboard, getDoctorSchedule, searchPatients, subscribeQueue, updateAppointmentStatus, pauseSchedule, cancelSchedulePause, openQueueSession, closeQueueSession } from '../services/api'
 import type { DoctorSchedule, QueueSSEData, DoctorScheduleSession, QueueScreenState, SessionStatus } from '../services/types'
@@ -94,6 +97,7 @@ interface Patient {
   patientId?: string     // needed for "Edit patient details"
   creatorRole?: string   // who booked it; only clinic bookings can be edited
   isSilentConsult?: boolean
+  payment: PaymentInfo   // cash received or not; never blocks anything
 }
 
 interface Session {
@@ -338,6 +342,11 @@ const QueueManagement: FC = () => {
   const [toast, setToast] = useState<string | null>(null)
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null)
   const [printData, setPrintData] = useState<OpSheetData | null>(null)
+  const [printApptId, setPrintApptId] = useState<string | null>(null)
+  // Server totals from the SSE feed; cleared for a session after a local payment change
+  // until the next event arrives, so the numbers fall back to counting the token list.
+  const [paymentSummaryMap, setPaymentSummaryMap] = useState<Record<string, PaymentSummary | null>>({})
+  const { canMark: canMarkPayment, refresh: refreshPaymentPermission } = usePaymentPermission()
   const [editingPatient, setEditingPatient] = useState<Patient | null>(null)
   // Tracks which session keys have received at least one SSE message.
   // Until the first message arrives we don't know the real server state,
@@ -363,10 +372,12 @@ const QueueManagement: FC = () => {
         referenceId: a.patient.referenceId,
         patientId: a.patient.id,
         creatorRole: a.creatorRole,
+        payment: pickPayment(a),
         avatar: userProfileImg,
         status: (a.tokenStatus === 'done' ? 'done' : a.tokenStatus === 'skipped' ? 'skipped' : a.tokenStatus === 'cancelled' ? 'cancelled' : a.tokenStatus === 'ongoing' ? 'ongoing' : 'pending') as Status,
       }))
       setPatientsMap(prev => ({ ...prev, [`${selectedId}-${sessionIdx}`]: mapped }))
+      setPaymentSummaryMap(prev => ({ ...prev, [`${selectedId}-${sessionIdx}`]: data.paymentSummary ?? null }))
 
       // Sync session state from server
       setSessionStateMap(prev => ({ ...prev, [`${selectedId}-${sessionIdx}`]: data.session ?? null }))
@@ -448,6 +459,41 @@ const QueueManagement: FC = () => {
 
   const updatePatients = (updated: Patient[]) =>
     setPatientsMap(prev => ({ ...prev, [sessionKey]: updated }))
+
+  // Same rules as the backend: cancelled tokens that were paid still count as collected,
+  // but cancelled tokens are not counted as unpaid.
+  const paidAmount = (p: Patient) => isPaid(p.payment) ? p.payment.paymentAmount ?? 0 : 0
+  const localByMethod = Object.fromEntries(PAYMENT_METHODS.map(m =>
+    [m, patients.filter(p => p.payment.paymentMethod === m).reduce((sum, p) => sum + paidAmount(p), 0)]
+  )) as Record<typeof PAYMENT_METHODS[number], number>
+  const serverSummary = paymentSummaryMap[sessionKey]
+  const paymentSummary: PaymentSummary = serverSummary
+    ? { ...serverSummary, byMethod: serverSummary.byMethod ?? localByMethod }
+    : {
+        cashCollected: patients.reduce((sum, p) => sum + paidAmount(p), 0),   // all methods
+        paidCount: patients.filter(p => isPaid(p.payment)).length,
+        unpaidCount: patients.filter(p => !isPaid(p.payment) && p.status !== 'cancelled').length,
+        byMethod: localByMethod,
+      }
+  // e.g. "Cash ₹1,200 · UPI ₹600"; only methods that have money
+  const methodSplit = PAYMENT_METHODS
+    .filter(m => (paymentSummary.byMethod?.[m] ?? 0) > 0)
+    .map(m => `${methodLabel(m)} ${formatRupees(paymentSummary.byMethod![m])}`)
+    .join(' · ')
+
+  // Apply the server's record (it may show another desk's paidBy); the SSE event that follows carries the same state
+  const applyPayment = (appointmentId: string, payment: PaymentInfo) => {
+    setPatientsMap(prev => ({
+      ...prev,
+      [sessionKey]: (prev[sessionKey] ?? []).map(p => p.appointmentId === appointmentId ? { ...p, payment } : p),
+    }))
+    setPaymentSummaryMap(prev => ({ ...prev, [sessionKey]: null }))
+  }
+
+  const handlePaymentError = (message: string, status?: number) => {
+    setToast(message)
+    if (status === 403) refreshPaymentPermission()
+  }
 
   const updateStats = (delta: { completedPatient?: number; totalPatient?: number }) =>
     setStatsMap(prev => ({ ...prev, [sessionKey]: { ...prev[sessionKey], ...delta } }))
@@ -879,9 +925,18 @@ const QueueManagement: FC = () => {
                 <span className="stat-label">Completed Patient</span>
                 <span className="stat-value">{stats.completedPatient}</span>
               </div>
-              <div className="stat-item" style={{ borderRight: '0' }}>
+              <div className="stat-item">
                 <span className="stat-label">Average Interval</span>
                 <span className="stat-value">{session.avgInterval}</span>
+              </div>
+              <div className="stat-item" title={methodSplit || undefined}>
+                <span className="stat-label">Collected</span>
+                <span className="stat-value">{formatRupees(paymentSummary.cashCollected)}</span>
+                {methodSplit && <span className="stat-sub">{methodSplit}</span>}
+              </div>
+              <div className="stat-item" style={{ borderRight: '0' }}>
+                <span className="stat-label">Unpaid</span>
+                <span className="stat-value">{paymentSummary.unpaidCount}</span>
               </div>
             </div>
             </div>
@@ -897,6 +952,7 @@ const QueueManagement: FC = () => {
                       <th>PHONE</th>
                       <th>EST. TIME</th>
                       <th>STATUS</th>
+                      <th>PAYMENT</th>
                       <th></th>
                     </tr>
                   </thead>
@@ -928,6 +984,16 @@ const QueueManagement: FC = () => {
                         <td>{getEstimatedTime(patients, idx, session.avgInterval)}</td>
                         <td><Badge text={p.status} {...statusBadgeProps[p.status]} /></td>
                         <td>
+                          <PaymentToggle
+                            appointmentId={p.appointmentId}
+                            payment={p.payment}
+                            canMark={canMarkPayment}
+                            onChange={pay => applyPayment(p.appointmentId, pay)}
+                            onError={handlePaymentError}
+                            label={`Token ${p.token}`}
+                          />
+                        </td>
+                        <td>
                           <div className="row-actions">
                             {p.status === 'skipped' && (
                               <button className="action-btn" style={{ padding: '6px 12px', fontSize: 13 }} onClick={() => handleConsult(p)}>Consult</button>
@@ -939,7 +1005,7 @@ const QueueManagement: FC = () => {
                               className="qm-icon-btn dots-btn qm-print-btn"
                               title="Print OP sheet"
                               aria-label="Print OP sheet"
-                              onClick={() => setPrintData({
+                              onClick={() => { setPrintApptId(p.appointmentId); setPrintData({
                                 name: p.name,
                                 phoneNumber: p.phone,
                                 dateOfBirth: p.dateOfBirth,
@@ -948,7 +1014,7 @@ const QueueManagement: FC = () => {
                                 doctorName: doctor.name,
                                 department: doctor.specialty,
                                 tokenNumber: p.token,
-                              })}
+                              }) }}
                             >
                               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                                 <path d="M6 9V3h12v6" />
@@ -994,7 +1060,23 @@ const QueueManagement: FC = () => {
 
       </div>
 
-      {printData && <PrintOpSheetModal data={printData} onClose={() => setPrintData(null)} />}
+      {printData && (() => {
+        const printPatient = patients.find(p => p.appointmentId === printApptId)
+        return (
+          <PrintOpSheetModal
+            data={printData}
+            onClose={() => { setPrintData(null); setPrintApptId(null) }}
+            payment={printPatient ? {
+              appointmentId: printPatient.appointmentId,
+              label: `Token ${printPatient.token}`,
+              value: printPatient.payment,
+              canMark: canMarkPayment,
+              onChange: pay => applyPayment(printPatient.appointmentId, pay),
+              onError: handlePaymentError,
+            } : undefined}
+          />
+        )
+      })()}
 
       {showSchedule && (
         <ScheduleAppointmentModal

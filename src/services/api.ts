@@ -108,9 +108,41 @@ export const register = (
   role: "doctor" | "medical-center-manager"
 ) => api.post<RegisterResponse>("/auth/register", { emailAddress, role });
 
-export const getAppointments = (page = 1, limit = 20) =>
-  api.get<AppointmentsResponse>(
-    `/appointments/medical-center?page=${page}&limit=${limit}`
+// Filters run on the server, so pagination counts match what's shown. Dates are YYYY-MM-DD.
+export const getAppointments = (
+  page = 1,
+  limit = 20,
+  filters: {
+    paymentStatus?: import("./types").PaymentStatus;
+    startDate?: string;
+    endDate?: string;
+    search?: string; // 2–100 characters; leave out otherwise (1 character → 400)
+  } = {}
+) => {
+  const q = new URLSearchParams({ page: String(page), limit: String(limit) });
+  if (filters.paymentStatus) q.set("paymentStatus", filters.paymentStatus);
+  if (filters.startDate) q.set("startDate", filters.startDate);
+  if (filters.endDate) q.set("endDate", filters.endDate);
+  if (filters.search) q.set("search", filters.search);
+  return api.get<AppointmentsResponse>(`/appointments/medical-center?${q}`);
+};
+
+// Payment tracking (Phase 1). paymentMethod is required when marking paid. Sending a different
+// method or note for a token that's already paid updates only those two fields; unpaid clears everything.
+export type UpdatePaymentBody =
+  | { paymentStatus: "paid"; paymentMethod: import("./types").PaymentMethod; paymentNote?: string | null }
+  | { paymentStatus: "unpaid" };
+
+export const updateAppointmentPayment = (appointmentId: string, body: UpdatePaymentBody) =>
+  api.patch<{ success: boolean; data: import("./types").PaymentInfo }>(
+    `/appointments/${appointmentId}/payment`,
+    body
+  );
+
+// Which roles can mark payments. GET for everyone, PUT is manager-only.
+export const getPaymentSettings = () =>
+  api.get<{ success: boolean; data: import("./types").PaymentSettings }>(
+    "/clinics/me/payment-settings"
   );
 
 export const createAppointment = (body: CreateAppointmentRequest) =>

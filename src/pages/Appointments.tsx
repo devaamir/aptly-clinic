@@ -8,6 +8,10 @@ import Modal from '../components/Modal'
 import ScheduleAppointmentModal from '../components/ScheduleAppointmentModal'
 import EditPatientModal from '../components/EditPatientModal'
 import Toast from '../components/Toast'
+import PaymentToggle from '../components/PaymentToggle'
+import { usePaymentPermission } from '../hooks/usePaymentPermission'
+import { pickPayment } from '../utils/payment'
+import type { PaymentInfo, PaymentStatus } from '../services/types'
 import { ageFromDob, ageShortFromDob, ageTextFromDob, canEditPatient, formatDob, formatGender } from '../utils/patient'
 import { bookingProps, statusProps } from '../data/appointments'
 import type { Appointment, AptStatus, BookingMethod } from '../data/appointments'
@@ -23,6 +27,19 @@ import './Appointments.css'
 import doctorProfileImg from '../assets/images/doctor-profile.png'
 import userProfileImg from '../assets/images/user-profile.png'
 import folderIcon from '../assets/images/folder-icon.png'
+
+const SEARCH_DELAY_MS = 300
+
+/** What to send as ?search=. Phone-like input becomes plain digits without +91; under 2 characters sends nothing. */
+const normalizeSearch = (raw: string): string => {
+  const q = raw.trim()
+  if (/^[+\d][\d\s()-]*$/.test(q)) {
+    let digits = q.replace(/\D/g, '')
+    if (q.startsWith('+91') || (digits.length === 12 && digits.startsWith('91'))) digits = digits.slice(2)
+    return digits.length >= 2 ? digits : ''
+  }
+  return q.length >= 2 ? q.slice(0, 100) : ''
+}
 
 const to12h = (t: string) => {
   const [h, m] = t.slice(0, 5).split(':').map(Number)
@@ -55,6 +72,7 @@ const mapApiAppointment = (a: ApiAppointment): Appointment => ({
   bookingMethod: a.creatorRole === 'patient' ? 'Online' : 'Offline' as BookingMethod,
   bookedDate: new Date(a.createdAt).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
   status: (a.tokenStatus === 'cancelled' ? 'Cancelled' : 'Confirmed') as AptStatus,
+  payment: pickPayment(a),
 })
 
 type Filter = 'Today' | 'Tomorrow' | 'This Week' | 'Date' | 'Date Range'
@@ -75,6 +93,27 @@ const Appointments: FC = () => {
   const [showSchedule, setShowSchedule] = useState(false)
   const [editing, setEditing] = useState<Appointment | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  // Filtered on the server, so the pagination counts match
+  const [paymentFilter, setPaymentFilter] = useState<PaymentStatus | null>(null)
+  const { canMark: canMarkPayment, refresh: refreshPaymentPermission } = usePaymentPermission()
+
+  // This list has no live updates, so apply the PATCH response here. With a payment filter on,
+  // a row that no longer matches it leaves the list and the total goes down.
+  const applyPayment = (uuid: string, payment: PaymentInfo) => {
+    const leavesFilter = !!paymentFilter && payment.paymentStatus !== paymentFilter
+    if (leavesFilter) {
+      setAppointments(prev => prev.filter(a => a.uuid !== uuid))
+      setPagination(prev => prev ? { ...prev, totalItems: Math.max(0, prev.totalItems - 1) } : prev)
+    } else {
+      setAppointments(prev => prev.map(a => a.uuid === uuid ? { ...a, payment } : a))
+    }
+    setSelected(prev => prev?.uuid === uuid ? { ...prev, payment } : prev)
+  }
+
+  const handlePaymentError = (message: string, status?: number) => {
+    setToast(message)
+    if (status === 403) refreshPaymentPermission()
+  }
 
   // Apply the updated patient to every row for that patient (and the open panel) without a refetch
   const applyPatientUpdate = (p: ApiPatient) => {
@@ -91,9 +130,35 @@ const Appointments: FC = () => {
     setSelected(prev => prev ? patch(prev) : prev)
   }
 
+  // The date filter as a server range (YYYY-MM-DD, IST). null = no date limit yet,
+  // e.g. "Date" picked but no day chosen.
+  const dateRange = ((): { startDate: string; endDate: string } | null => {
+    const ist = (ms: number) => new Date(ms).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+    const today = ist(Date.now())
+    if (filter === 'Today') return { startDate: today, endDate: today }
+    if (filter === 'Tomorrow') { const t = ist(Date.now() + 86400000); return { startDate: t, endDate: t } }
+    if (filter === 'This Week') return { startDate: today, endDate: ist(Date.now() + 6 * 86400000) }
+    if (filter === 'Date' && filterDate) return { startDate: filterDate, endDate: filterDate }
+    if (filter === 'Date Range' && filterRangeStart && filterRangeEnd) return { startDate: filterRangeStart, endDate: filterRangeEnd }
+    return null
+  })()
+  const rangeKey = dateRange ? `${dateRange.startDate}_${dateRange.endDate}` : ''
+
+  // Search runs on the server. Wait until typing stops, and only send 2+ characters
+  // (the backend rejects 1). Phone-like input loses spaces, dashes and +91, since phones are stored as digits.
+  const [search, setSearch] = useState('')
+  useEffect(() => {
+    const t = setTimeout(() => setSearch(normalizeSearch(searchQuery)), SEARCH_DELAY_MS)
+    return () => clearTimeout(t)
+  }, [searchQuery])
+
+  // Only the latest request may fill the list, so a slow older response can't overwrite it
+  const fetchSeq = useRef(0)
   const fetchAppointments = (p = page) => {
+    const seq = ++fetchSeq.current
     setLoading(true)
-    getAppointments(p).then(res => {
+    getAppointments(p, 20, { paymentStatus: paymentFilter ?? undefined, search: search || undefined, ...(dateRange ?? {}) }).then(res => {
+      if (seq !== fetchSeq.current) return
       console.log('getAppointments res', res)
       if (res.success) {
         setAppointments(res.data.map(mapApiAppointment))
@@ -103,12 +168,19 @@ const Appointments: FC = () => {
           hasNextPage: res.pagination.hasNextPage,
         } : null)
       }
-    }).catch(e => console.log('getAppointments error', e)).finally(() => setLoading(false))
+    }).catch(e => console.log('getAppointments error', e)).finally(() => { if (seq === fetchSeq.current) setLoading(false) })
   }
 
   useEffect(() => {
     fetchAppointments(page)
-  }, [activeContext?.medicalCenter.id, page])
+  }, [activeContext?.medicalCenter.id, page, paymentFilter, rangeKey, search]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A new date range or search starts again from page 1
+  const firstQuery = useRef(true)
+  useEffect(() => {
+    if (firstQuery.current) { firstQuery.current = false; return }
+    setPage(1)
+  }, [rangeKey, search])
 
   const filterDateRef = useRef<HTMLInputElement>(null)
   const filterRangeStartRef = useRef<HTMLInputElement>(null)
@@ -128,29 +200,6 @@ const Appointments: FC = () => {
       }
     } catch { /* silent */ } finally { setCancelLoading(false) }
   }
-  const filterByDate = (a: Appointment) => {
-    const aptDate = a.rawDate  // YYYY-MM-DD in IST
-    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
-    const tomorrow = new Date(Date.now() + 86400000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
-    const weekEnd = new Date(Date.now() + 6 * 86400000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
-    if (filter === 'Today') return aptDate === today
-    if (filter === 'Tomorrow') return aptDate === tomorrow
-    if (filter === 'This Week') return aptDate >= today && aptDate <= weekEnd
-    if (filter === 'Date' && filterDate) return aptDate === filterDate
-    if (filter === 'Date Range' && filterRangeStart && filterRangeEnd) return aptDate >= filterRangeStart && aptDate <= filterRangeEnd
-    return true
-  }
-
-  const filteredAppointments = appointments.filter(a =>
-    filterByDate(a) &&
-    (!searchQuery.trim() ||
-      a.patient.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      a.doctor.toLowerCase().includes(searchQuery.toLowerCase()))
-  )
-
-  console.log('appointments raw', appointments.map(a => ({ rawDate: a.rawDate, date: a.date })))
-  console.log('today IST', new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }))
-  console.log('filteredAppointments', filteredAppointments);
 
 
   return (
@@ -174,6 +223,7 @@ const Appointments: FC = () => {
               placeholder="Search by patient name, doctor..."
               leftIcon={<img src={searchIcon} alt="" />}
               value={searchQuery}
+              maxLength={100}
               onChange={e => setSearchQuery(e.target.value)}
               rightIcon={searchQuery ? <span className="apt-search-clear" onClick={() => setSearchQuery('')}>✕</span> : undefined}
             />
@@ -201,9 +251,24 @@ const Appointments: FC = () => {
               <input ref={filterRangeEndRef} type="date" style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }}
                 onChange={e => setFilterRangeEnd(e.target.value)} />
             </div>
+            {/* Payment filter + refresh sit together on the right */}
+            <div className="apt-filters-right">
+            <div className="apt-filter-group" role="group" aria-label="Payment">
+              {([[null, 'All payments'], ['unpaid', 'Unpaid'], ['paid', 'Paid']] as [PaymentStatus | null, string][]).map(([k, label]) => (
+                <button
+                  key={label}
+                  className={`apt-filter-btn ${paymentFilter === k ? 'active' : ''}`}
+                  aria-pressed={paymentFilter === k}
+                  onClick={() => { if (paymentFilter !== k) { setPaymentFilter(k); setPage(1) } }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <div className="apt-icon-group">
               {/* <button className="apt-icon-btn"><img src={sortIcon} alt="sort" /></button> */}
               <button className="apt-icon-btn" onClick={() => { setPage(1); fetchAppointments(1) }}><img src={reloadIcon} alt="reload" /></button>
+            </div>
             </div>
           </div>
         </div>
@@ -228,13 +293,14 @@ const Appointments: FC = () => {
                 <th className='apt-label'>DOCTOR</th>
                 <th className='apt-label'>BOOKING METHOD</th>
                 <th className='apt-label'>STATUS</th>
+                <th className='apt-label'>PAYMENT</th>
                 <th className='apt-label'></th>
               </tr>
             </thead>
             <tbody>
-              {filteredAppointments.length === 0 ? (
+              {appointments.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="apt-no-results">
+                  <td colSpan={11} className="apt-no-results">
                     <div className="apt-empty-state">
                       <img src={folderIcon} alt="No appointments" className="apt-empty-icon" />
                       <span className="apt-empty-title">No Records Found</span>
@@ -242,7 +308,7 @@ const Appointments: FC = () => {
                     </div>
                   </td>
                 </tr>
-              ) : filteredAppointments.map(a => (
+              ) : appointments.map(a => (
                 <tr key={a.id}>
                   <td className="apt-id">{a.id}</td>
                   <td>
@@ -273,6 +339,18 @@ const Appointments: FC = () => {
                   <td><Badge text={a.bookingMethod} {...bookingProps[a.bookingMethod]} showDot={false} /></td>
                   <td><Badge text={a.status} {...statusProps[a.status]} /></td>
                   <td>
+                    {a.uuid && (
+                      <PaymentToggle
+                        appointmentId={a.uuid}
+                        payment={a.payment ?? {}}
+                        canMark={canMarkPayment}
+                        onChange={pay => applyPayment(a.uuid!, pay)}
+                        onError={handlePaymentError}
+                        label={`Token ${a.token}`}
+                      />
+                    )}
+                  </td>
+                  <td>
                     <button className="apt-dots-btn" onClick={() => setSelected(a)}><img src={dotsIcon} alt="more" /></button>
                   </td>
                 </tr>
@@ -280,7 +358,7 @@ const Appointments: FC = () => {
             </tbody>
           </table>
           {/* Pagination */}
-          {pagination && pagination.totalPages > 1 && filteredAppointments.length > 0 && (
+          {pagination && pagination.totalPages > 1 && appointments.length > 0 && (
             <div className="apt-pagination">
               <span className="apt-pagination-info">
                 Page {page} of {pagination.totalPages} · {pagination.totalItems} total
@@ -356,6 +434,20 @@ const Appointments: FC = () => {
                 <span className="apt-token-number">{selected.token}</span>
               </div>
             </div>
+            {selected.uuid && (
+              <div className="apt-booking-item" style={{ alignItems: 'flex-start' }}>
+                <span className="apt-booking-label">Payment</span>
+                <PaymentToggle
+                  appointmentId={selected.uuid}
+                  payment={selected.payment ?? {}}
+                  canMark={canMarkPayment}
+                  onChange={pay => applyPayment(selected.uuid!, pay)}
+                  onError={handlePaymentError}
+                  label={`Token ${selected.token}`}
+                  showDetail
+                />
+              </div>
+            )}
             <div className="apt-detail-card-row" style={{ justifyContent: 'flex-start' }}>
               <h3 className="apt-section-title" style={{ margin: 0 }}>Booking Information</h3>
             </div>

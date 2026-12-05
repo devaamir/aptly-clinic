@@ -1,3 +1,5 @@
+import type { PaymentInfo } from '../services/types'
+
 export type AptStatus = 'Confirmed' | 'Completed' | 'Cancelled'
 export type BookingMethod = 'Online' | 'Offline'
 
@@ -29,6 +31,7 @@ export interface Appointment {
   cancelledBy?: string
   cancelledOn?: string
   status: AptStatus
+  payment?: PaymentInfo  // cash received or not (Phase 1)
 }
 
 export const bookingProps: Record<BookingMethod, { bgColor: string; textColor: string; dotColor: string }> = {

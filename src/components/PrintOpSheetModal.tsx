@@ -2,6 +2,8 @@ import { useState } from 'react'
 import type { FC } from 'react'
 import Modal from './Modal'
 import PrintSettingsPanel from './PrintSettingsPanel'
+import PaymentToggle from './PaymentToggle'
+import type { PaymentInfo } from '../services/types'
 import { printPrescription, opSheetValues } from '../utils/prescriptionPrint'
 import type { OpSheetData, PrintField } from '../utils/prescriptionPrint'
 import { usePrintSettings } from '../hooks/usePrintSettings'
@@ -12,13 +14,22 @@ import '../pages/Appointments.css'
 interface PrintOpSheetModalProps {
   data: OpSheetData
   onClose: () => void
+  /** Optional Paid / Unpaid row, so the desk can mark cash received while printing. Printing never depends on it. */
+  payment?: {
+    appointmentId: string
+    label?: string
+    value: PaymentInfo
+    canMark: boolean
+    onChange: (p: PaymentInfo) => void
+    onError: (message: string, status?: number) => void
+  }
 }
 
 /** Detail rows shown before printing (name & phone are already in the header) */
 const DETAIL_FIELDS: PrintField[] = ['ageGender', 'patientId', 'doctor', 'department', 'token', 'dateSession']
 
 /** Reprint an OP sheet at any time: shows the details and print settings before printing */
-const PrintOpSheetModal: FC<PrintOpSheetModalProps> = ({ data, onClose }) => {
+const PrintOpSheetModal: FC<PrintOpSheetModalProps> = ({ data, onClose, payment }) => {
   const { settings, update, canEdit, saveError } = usePrintSettings()
   const [showSettings, setShowSettings] = useState(false)
   const values = opSheetValues(data)
@@ -60,9 +71,24 @@ const PrintOpSheetModal: FC<PrintOpSheetModalProps> = ({ data, onClose }) => {
                       <span className="sch-confirm-info-value">{values[k][1]}</span>
                     )}
                   </div>
-                  {i < DETAIL_FIELDS.length - 1 && <div className="sch-confirm-divider" />}
+                  {(i < DETAIL_FIELDS.length - 1 || payment) && <div className="sch-confirm-divider" />}
                 </div>
               ))}
+              {payment && (
+                <div className="sch-confirm-info-row">
+                  <span className="sch-confirm-info-label">Payment</span>
+                  <span className="sch-confirm-info-value">
+                    <PaymentToggle
+                      appointmentId={payment.appointmentId}
+                      payment={payment.value}
+                      canMark={payment.canMark}
+                      onChange={payment.onChange}
+                      onError={payment.onError}
+                      label={payment.label}
+                    />
+                  </span>
+                </div>
+              )}
             </div>
           )}
           <div className="sch-confirm-actions">

@@ -60,7 +60,31 @@ export interface AppointmentSchedule {
   tokenLimit: number; createdAt: string; updatedAt: string
   isLive?: boolean; sessionStatus?: SessionStatus
 }
-export interface Appointment {
+// Payment tracking, Phase 1 (cash only, backend 2026-12). It only records whether the clinic
+// received the fee; it never blocks booking, printing or queue actions.
+// Fields can be missing right after a deploy (cached queue data), so they are optional; treat missing as unpaid.
+export type PaymentStatus = 'unpaid' | 'paid'
+export type PaymentMethod = 'cash' | 'upi' | 'card'
+export type StaffRole = 'medical-center-manager' | 'staff-member' | 'doctor'
+export interface PaymentInfo {
+  paymentStatus?: PaymentStatus
+  paymentAmount?: number | null   // null when unpaid, or when the doctor has no fee set
+  paidAt?: string | null          // ISO, UTC
+  paidBy?: { id: string; name: string; role: StaffRole } | null
+  paymentMethod?: PaymentMethod | null  // null when unpaid
+  paymentNote?: string | null           // optional, max 200 chars
+  // Last edit of method/note on a token that was already paid; null until then. paidAt/paidBy never change on an edit.
+  paymentEditedAt?: string | null
+  paymentEditedBy?: { id: string; name: string; role: StaffRole } | null
+}
+// cashCollected is the total of all methods (name kept from the cash-only first version)
+export interface PaymentSummary {
+  cashCollected: number; paidCount: number; unpaidCount: number
+  byMethod?: Record<PaymentMethod, number>
+}
+export interface PaymentSettings { paymentRoles: StaffRole[] }
+
+export interface Appointment extends PaymentInfo {
   id: string; referenceId: string; tokenNumber: number; appointmentDate: string
   tokenStatus: string; creatorRole: string; cancellerRole: string; createdAt: string; updatedAt: string
   doctor: AppointmentDoctor; patient: AppointmentPatient
@@ -128,7 +152,7 @@ export interface CreateAppointmentRequest {
   doctorScheduleId: string
   patientId: string
 }
-export interface CreatedAppointment {
+export interface CreatedAppointment extends PaymentInfo {
   id: string; referenceId: string; tokenNumber: number; appointmentDate: string
   tokenStatus: string; creatorRole: string; cancellerRole: string; createdAt: string; updatedAt: string
   doctor: AppointmentDoctor; patient: AppointmentPatient
@@ -208,7 +232,7 @@ export interface DoctorSchedule {
 export interface DoctorScheduleResponse { success: boolean; data: DoctorSchedule[] }
 
 // Queue SSE
-export interface QueueAppointment {
+export interface QueueAppointment extends PaymentInfo {
   id: string
   tokenNumber: number
   tokenStatus: string
@@ -260,6 +284,7 @@ export interface QueueSSEData {
   session: DoctorScheduleSession | null   // null = session not opened today
   appointments: QueueAppointment[]
   activePauses: ActivePause[]
+  paymentSummary?: PaymentSummary         // missing on cached data right after deploy
 }
 
 // Doctors List (public search)
