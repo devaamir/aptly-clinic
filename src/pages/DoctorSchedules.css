@@ -11,6 +11,13 @@
   color-scheme: light; /* stop native controls rendering dark on dark-mode OS */
 }
 
+/* rendered inside the Doctors page, which owns padding + scrolling */
+.ds-container.ds-embedded {
+  padding: 0;
+  overflow: visible;
+  flex: none;
+}
+
 :where(.ds-container) :where(input, select, button) { color: var(--color-textPrimary); }
 
 .ds-card {
@@ -280,6 +287,7 @@
 /* ── responsive ── */
 @media (max-width: 900px) {
   .ds-container { padding: 16px; }
+  .ds-container.ds-embedded { padding: 0; }
   .ds-stats { grid-template-columns: repeat(2, 1fr); }
   .ds-chip-group { margin-left: 0; }
   .ds-list-head { display: none; }

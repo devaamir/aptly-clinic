@@ -59,7 +59,7 @@ type LeaveChoice = 'full' | LeaveSession
 
 const EMPTY_DAY = (date: string): ScheduleDay => ({ date, dayOfWeek: weekdayOf(date), status: 'none', leave: null, sessions: [] })
 
-const DoctorSchedules: FC = () => {
+const DoctorSchedules: FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { activeContext } = useAppContext()
   const medicalCenterId = activeContext?.medicalCenter.id
   const canEdit = (activeContext?.role ?? '').toLowerCase() !== 'doctor'
@@ -274,7 +274,7 @@ const DoctorSchedules: FC = () => {
   )
 
   return (
-    <div className="ds-container">
+    <div className={`ds-container${embedded ? ' ds-embedded' : ''}`}>
       {/* ── Date bar ── */}
       <div className="ds-card ds-datebar">
         <div className="ds-datebar-left">

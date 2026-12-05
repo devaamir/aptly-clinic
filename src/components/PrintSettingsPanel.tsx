@@ -6,6 +6,8 @@ import type { PrintSettings, PaperSize, PrintField, PrintLayout } from '../utils
 interface PrintSettingsPanelProps {
   settings: PrintSettings
   onChange: (s: PrintSettings) => void
+  /** Shown under the panel when saving to the server failed */
+  error?: string | null
 }
 
 const num = (v: string, fallback: number) => {
@@ -27,8 +29,8 @@ const swapFields = (l: PrintLayout, a: PrintField, b: PrintField): PrintLayout =
   return next
 }
 
-/** Per-browser prescription print setup: paper size, letterhead margin, fields */
-const PrintSettingsPanel: FC<PrintSettingsPanelProps> = ({ settings: s, onChange }) => {
+/** Clinic-wide OP sheet print setup (saved to the server): paper size, letterhead margin, fields */
+const PrintSettingsPanel: FC<PrintSettingsPanelProps> = ({ settings: s, onChange, error }) => {
   const set = (patch: Partial<PrintSettings>) => onChange({ ...s, ...patch })
   const [dragging, setDragging] = useState<PrintField | null>(null)
   const [over, setOver] = useState<PrintField | null>(null)
@@ -118,6 +120,7 @@ const PrintSettingsPanel: FC<PrintSettingsPanelProps> = ({ settings: s, onChange
       </div>
 
       <button type="button" className="prn-reset" onClick={() => onChange(DEFAULT_PRINT_SETTINGS)}>Reset to default</button>
+      {error && <div className="prn-save-error" role="alert">{error}</div>}
     </div>
   )
 }

@@ -1,8 +1,9 @@
 import type { CreatedAppointment } from '../services/api'
-import { ageFromDob } from './patient'
+import { getPrintSettings, updatePrintSettings } from '../services/api'
+import { ageFromDob, ageMonthsFromDob } from './patient'
 
 // Prints patient details onto a clinic's pre-printed letterhead.
-// Settings are per browser (localStorage) for now — will move to the backend later.
+// Settings are stored on the server, one set per clinic (see resolvePrintSettings).
 
 export type PaperSize = 'B5' | 'A3' | 'A4' | 'A5' | 'B1' | 'B2' | 'custom'
 
@@ -81,25 +82,143 @@ const isValidLayout = (l: unknown): l is PrintLayout => {
   return all.length === ALL_FIELDS.length && ALL_FIELDS.every(f => all.includes(f))
 }
 
-const STORAGE_KEY = 'aptly.prescriptionPrintSettings'
-
-export const loadPrintSettings = (): PrintSettings => {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return DEFAULT_PRINT_SETTINGS
-    const saved = JSON.parse(raw) as Partial<PrintSettings>
-    const fields = { ...DEFAULT_PRINT_SETTINGS.fields }
-    for (const k of ALL_FIELDS) if (typeof saved.fields?.[k] === 'boolean') fields[k] = saved.fields[k]
-    const layout = isValidLayout(saved.layout) ? saved.layout : DEFAULT_PRINT_SETTINGS.layout
-    const hideTokenNumber = saved.hideTokenNumber === true
-    return { ...DEFAULT_PRINT_SETTINGS, ...saved, fields, layout, hideTokenNumber }
-  } catch {
-    return DEFAULT_PRINT_SETTINGS
+/** Coerces anything that looks like settings (old browser copy, server data) into a complete, valid object */
+export const normalizePrintSettings = (raw: unknown): PrintSettings => {
+  const saved = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const d = DEFAULT_PRINT_SETTINGS
+  const numAtLeast = (v: unknown, min: number, fallback: number) => {
+    const n = typeof v === 'string' ? parseFloat(v) : v
+    return typeof n === 'number' && Number.isFinite(n) && n >= min ? n : fallback
+  }
+  const savedFields = (saved.fields && typeof saved.fields === 'object' ? saved.fields : {}) as Record<string, unknown>
+  const fields = { ...d.fields }
+  for (const k of ALL_FIELDS) if (typeof savedFields[k] === 'boolean') fields[k] = savedFields[k] as boolean
+  const paper = (Object.keys(PAPER_MM) as PaperSize[]).concat('custom').includes(saved.paper as PaperSize)
+    ? (saved.paper as PaperSize) : d.paper
+  return {
+    paper,
+    widthMm: numAtLeast(saved.widthMm, 50, d.widthMm),
+    heightMm: numAtLeast(saved.heightMm, 50, d.heightMm),
+    topMarginMm: numAtLeast(saved.topMarginMm, 0, d.topMarginMm),
+    sideMarginMm: numAtLeast(saved.sideMarginMm, 0, d.sideMarginMm),
+    fields,
+    hideTokenNumber: saved.hideTokenNumber === true,
+    layout: isValidLayout(saved.layout)
+      ? { left: [...saved.layout.left], right: [...saved.layout.right] }
+      : d.layout,
   }
 }
 
-export const savePrintSettings = (s: PrintSettings) => {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(s)) } catch { /* storage unavailable */ }
+export const samePrintSettings = (a: PrintSettings, b: PrintSettings) =>
+  JSON.stringify(normalizePrintSettings(a)) === JSON.stringify(normalizePrintSettings(b))
+
+// ─── Browser storage ─────────────────────────────────────────────────────────
+// Settings now live on the server, one set per clinic. The browser keeps:
+// - LEGACY_KEY: the old per-browser settings from before the server existed. Used until the
+//   clinic has server settings, and uploaded once by a manager. Renamed after a successful upload.
+// - a per-clinic cache of the last server settings, used only when the server can't be reached.
+
+const LEGACY_KEY = 'aptly.prescriptionPrintSettings'
+const LEGACY_MIGRATED_KEY = 'aptly.prescriptionPrintSettings.migrated'
+const cacheKey = (clinicId: string) => `aptly.opPrintSettings.${clinicId}`
+
+const readJson = (key: string): unknown => {
+  try {
+    const raw = localStorage.getItem(key)
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+}
+
+const writeJson = (key: string, v: unknown) => {
+  try { localStorage.setItem(key, JSON.stringify(v)) } catch { /* storage unavailable */ }
+}
+
+/** The old per-browser settings, if this browser ever saved any and they haven't been uploaded yet */
+export const loadLegacyPrintSettings = (): PrintSettings | null => {
+  const raw = readJson(LEGACY_KEY)
+  return raw ? normalizePrintSettings(raw) : null
+}
+
+/** Keep the old copy under another key (as a backup) so it is never uploaded again */
+const markLegacyMigrated = () => {
+  try {
+    const raw = localStorage.getItem(LEGACY_KEY)
+    if (raw) localStorage.setItem(LEGACY_MIGRATED_KEY, raw)
+    localStorage.removeItem(LEGACY_KEY)
+  } catch { /* storage unavailable */ }
+}
+
+export const loadCachedPrintSettings = (clinicId: string): PrintSettings | null => {
+  const raw = readJson(cacheKey(clinicId))
+  return raw ? normalizePrintSettings(raw) : null
+}
+
+export const cachePrintSettings = (clinicId: string, s: PrintSettings) => writeJson(cacheKey(clinicId), s)
+
+/** Best guess before the server answers: last server copy, else the old browser copy, else defaults */
+export const initialPrintSettings = (clinicId: string | undefined): PrintSettings =>
+  (clinicId && loadCachedPrintSettings(clinicId)) || loadLegacyPrintSettings() || DEFAULT_PRINT_SETTINGS
+
+/**
+ * What the server should store. Preset papers always send their own size; a custom size
+ * under 50 mm returns an error message instead (the user is probably still typing).
+ */
+export const toServerPrintSettings = (s: PrintSettings): PrintSettings | string => {
+  if (s.paper !== 'custom') {
+    const [widthMm, heightMm] = PAPER_MM[s.paper]
+    return normalizePrintSettings({ ...s, widthMm, heightMm })
+  }
+  if (!(s.widthMm >= 50) || !(s.heightMm >= 50)) return 'Custom width and height must be at least 50 mm'
+  return normalizePrintSettings(s)
+}
+
+// ─── Server ──────────────────────────────────────────────────────────────────
+
+const migrationFailed = new Set<string>()
+const inFlight = new Map<string, Promise<PrintSettings>>()
+
+/**
+ * Loads the clinic's settings from the server, falling back to this browser's copies.
+ * For a manager whose clinic has nothing saved yet, uploads the old browser copy once
+ * (only after the server has said it has nothing, so other computers can never be overwritten).
+ */
+export const resolvePrintSettings = (clinicId: string, isManager: boolean): Promise<PrintSettings> => {
+  const key = `${clinicId}:${isManager}`
+  const pending = inFlight.get(key)
+  if (pending) return pending
+  const run = (async () => {
+    let server: unknown
+    try {
+      server = (await getPrintSettings()).data
+    } catch {
+      return initialPrintSettings(clinicId) // offline: last known copy
+    }
+    if (server) {
+      const s = normalizePrintSettings(server)
+      cachePrintSettings(clinicId, s)
+      return s
+    }
+    const legacy = loadLegacyPrintSettings()
+    if (!legacy) return DEFAULT_PRINT_SETTINGS
+    const body = toServerPrintSettings(legacy)
+    if (!isManager || migrationFailed.has(clinicId) || typeof body === 'string'
+      || samePrintSettings(body, DEFAULT_PRINT_SETTINGS)) return legacy
+    try {
+      const saved = normalizePrintSettings((await updatePrintSettings(body)).data)
+      markLegacyMigrated()
+      cachePrintSettings(clinicId, saved)
+      return saved
+    } catch (err) {
+      migrationFailed.add(clinicId) // don't retry this session
+      console.error('[print settings] one-time upload of browser settings failed', err)
+      return legacy
+    }
+  })()
+  inFlight.set(key, run)
+  run.finally(() => inFlight.delete(key))
+  return run
 }
 
 const pageSize = (s: PrintSettings): [number, number] =>
@@ -110,7 +229,8 @@ const esc = (v: string) =>
 
 const ageLabel = (dob: string | null): string => {
   const age = ageFromDob(dob)
-  return age == null ? '' : `${age} Y`
+  if (age == null) return ''
+  return age >= 1 ? `${age} Y` : `${ageMonthsFromDob(dob) ?? 0} Mo`   // babies: "8 Mo"; not "M", which reads as Male
 }
 
 const genderShort = (g: string | null) => {
@@ -205,7 +325,7 @@ export const buildPrescriptionHtml = (d: OpSheetData, s: PrintSettings): string 
 }
 
 /** Prints through a hidden iframe so no popup window is needed */
-export const printPrescription = (d: OpSheetData, s: PrintSettings = loadPrintSettings()) => {
+export const printPrescription = (d: OpSheetData, s: PrintSettings) => {
   const iframe = document.createElement('iframe')
   iframe.setAttribute('aria-hidden', 'true')
   Object.assign(iframe.style, { position: 'fixed', right: '0', bottom: '0', width: '0', height: '0', border: '0' })

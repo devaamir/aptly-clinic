@@ -4,12 +4,12 @@ import Modal from './Modal'
 import FormField from './FormField'
 import Badge from './Badge'
 import PrintSettingsPanel from './PrintSettingsPanel'
-import { loadPrintSettings, savePrintSettings, printPrescription, opSheetFromAppointment } from '../utils/prescriptionPrint'
-import type { PrintSettings } from '../utils/prescriptionPrint'
+import { printPrescription, opSheetFromAppointment } from '../utils/prescriptionPrint'
+import { usePrintSettings } from '../hooks/usePrintSettings'
 import { useAppContext } from '../context/AppContext'
 import { searchPatients, getDoctors, getDoctorSchedule, createAppointment, createPatient } from '../services/api'
 import type { Patient, AppointmentDoctor, DoctorSchedule, CreatedAppointment, CreatePatientRequest } from '../services/api'
-import { ageFromDob, dobFromAge } from '../utils/patient'
+import { AGE_INPUT_ERROR, MAX_AGE, ageInputFromDob, dobFromAgeInput, parseAgeInput } from '../utils/patient'
 import calendarIcon from '../assets/icons/calendar.svg'
 import doctorProfileImg from '../assets/images/doctor-profile.png'
 import userProfileImg from '../assets/images/user-profile.png'
@@ -130,13 +130,12 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [createdAppointment, setCreatedAppointment] = useState<CreatedAppointment | null>(null)
 
-  const [printSettings, setPrintSettings] = useState<PrintSettings>(loadPrintSettings)
+  const { settings: printSettings, update: updatePrintSettings, canEdit: canEditPrintSettings, saveError: printSaveError } = usePrintSettings()
   const [showPrintSettings, setShowPrintSettings] = useState(false)
-  const updatePrintSettings = (s: PrintSettings) => { setPrintSettings(s); savePrintSettings(s) }
 
-  const ageError = !selectedPatient && patientAge.trim() !== '' &&
-    (!Number.isInteger(Number(patientAge)) || Number(patientAge) < 0 || Number(patientAge) > 120)
-    ? 'Enter an age between 0 and 120' : undefined
+  // "0.8" = 8 months, "1.6" = 1 year 6 months (see parseAgeInput)
+  const parsedAge = patientAge.trim() === '' ? null : parseAgeInput(patientAge)
+  const ageError = !selectedPatient && patientAge.trim() !== '' && !parsedAge ? AGE_INPUT_ERROR : undefined
 
   const handleSubmit = async () => {
     if (!selectedSession || !selectedDate || !/^[6-9]\d{9}$/.test(patientPhone.trim()) || !patientName.trim() || ageError) return
@@ -146,9 +145,9 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
       let patientId = selectedPatient?.id
       if (!patientId) {
         // Only name and phone are required. Age and gender are sent only when filled in;
-        // age becomes a DOB of Jan 1 of the birth year. Never send a placeholder date.
+        // whole years become a DOB of Jan 1 of the birth year; years.months give an exact month. Never send a placeholder date.
         const body: CreatePatientRequest = { name: patientName.trim(), phoneNumber: patientPhone }
-        if (patientAge.trim() !== '') body.dateOfBirth = dobFromAge(parseInt(patientAge, 10))
+        if (parsedAge) body.dateOfBirth = dobFromAgeInput(parsedAge)
         else if (patientDob) body.dateOfBirth = patientDob
         if (patientGender === 'male' || patientGender === 'female') body.gender = patientGender
         const pr = await createPatient(body)
@@ -206,8 +205,8 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                   <div className="sch-confirm-phone">+91 {createdAppointment?.patient.phoneNumber ?? '—'}</div>
                 </div>
               </div>
-              {showPrintSettings ? (
-                <PrintSettingsPanel settings={printSettings} onChange={updatePrintSettings} />
+              {canEditPrintSettings && showPrintSettings ? (
+                <PrintSettingsPanel settings={printSettings} onChange={updatePrintSettings} error={printSaveError} />
               ) : (
               <div className="sch-confirm-info-list">
                 {[
@@ -233,12 +232,14 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                     disabled={!createdAppointment}
                     onClick={() => createdAppointment && printPrescription(opSheetFromAppointment(createdAppointment), printSettings)}
                   >Print</button>
-                  <button
-                    className={`sch-confirm-btn sch-confirm-btn--secondary sch-confirm-gear${showPrintSettings ? ' active' : ''}`}
-                    title="Print settings"
-                    aria-label="Print settings"
-                    onClick={() => setShowPrintSettings(v => !v)}
-                  >⚙</button>
+                  {canEditPrintSettings && (
+                    <button
+                      className={`sch-confirm-btn sch-confirm-btn--secondary sch-confirm-gear${showPrintSettings ? ' active' : ''}`}
+                      title="Print settings"
+                      aria-label="Print settings"
+                      onClick={() => setShowPrintSettings(v => !v)}
+                    >⚙</button>
+                  )}
                 </div>
                 <button className="sch-confirm-btn sch-confirm-btn--secondary" onClick={onNext}>Next</button>
                 <button className="sch-confirm-done" onClick={onClose}>Done</button>
@@ -299,8 +300,7 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                                 setPatientGender(p.gender ?? '')
                                 setPatientDob(p.dateOfBirth ?? '')
                                 // Compute age from stored DOB for display (DOB may be missing)
-                                const age = ageFromDob(p.dateOfBirth)
-                                setPatientAge(age == null ? '' : String(age))
+                                setPatientAge(ageInputFromDob(p.dateOfBirth))
                                 setPhoneResults([])
                                 setPhoneDropdownOpen(false)
                               }}>
@@ -322,7 +322,7 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                 <div className="sch-form-row">
                   <FormField as="select" label="Gender" showRequired={false} value={patientGender} options={[{ label: 'Male', value: 'male' }, { label: 'Female', value: 'female' }]} disabled={!!selectedPatient} onChange={e => !selectedPatient && setPatientGender((e.target as HTMLSelectElement).value)} />
                   <div ref={ageFieldRef}>
-                    <FormField label="Age" placeholder={selectedPatient ? '—' : 'Enter age'} type="number" min={0} max={120} showRequired={false} value={patientAge} error={ageError} readOnly={!!selectedPatient} onChange={e => !selectedPatient && setPatientAge((e.target as HTMLInputElement).value)} />
+                    <FormField label="Age" placeholder={selectedPatient ? '—' : 'Enter age'} type="number" min={0} max={MAX_AGE} step="any" inputMode="decimal" title="Years, or years.months (0.8 = 8 months)" showRequired={false} value={patientAge} error={ageError} readOnly={!!selectedPatient} onChange={e => !selectedPatient && setPatientAge((e.target as HTMLInputElement).value)} />
                   </div>
                 </div>
                 <h3 className="sch-section-title">Doctor Assign</h3>

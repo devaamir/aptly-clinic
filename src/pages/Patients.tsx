@@ -8,7 +8,7 @@ import { appointments, statusProps as aptStatusProps, bookingProps } from '../da
 import { getPatients } from '../services/api'
 import type { Patient as ApiPatient } from '../services/types'
 import { useAppContext } from '../context/AppContext'
-import { ageFromDob, formatAge, formatDob, formatGender } from '../utils/patient'
+import { ageFromDob, ageShortFromDob, ageTextFromDob, formatDob, formatGender } from '../utils/patient'
 import upDownArrow from '../assets/icons/up-down-arrow.svg'
 import exportIcon from '../assets/icons/export-icon.svg'
 import importIcon from '../assets/icons/import-icon.svg'
@@ -28,6 +28,7 @@ interface Patient {
   gender: string
   dob: string
   age: number | null
+  rawDob: string | null
   lastVisit: string
   status: 'Active' | 'Inactive'
 }
@@ -45,6 +46,7 @@ const mapPatient = (p: ApiPatient): Patient => ({
   gender: formatGender(p.gender),
   dob: formatDob(p.dateOfBirth),
   age: ageFromDob(p.dateOfBirth),
+  rawDob: p.dateOfBirth ?? null,
   lastVisit: new Date(p.updatedAt).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
   status: p.deletedAt ? 'Inactive' : 'Active',
 })
@@ -153,7 +155,7 @@ const Patients: FC = () => {
                     </div>
                   </div>
                 </td>
-                <td className="pat-cell">{p.age ?? '—'}</td>
+                <td className="pat-cell">{ageShortFromDob(p.rawDob)}</td>
                 <td className="pat-cell">{p.gender}</td>
                 <td className="pat-cell">{p.dob}</td>
                 <td className="pat-cell">{p.lastVisit}</td>
@@ -186,7 +188,7 @@ const Patients: FC = () => {
                 { label: 'Phone Number', value: selectedPatient.phone },
                 { label: 'Gender', value: selectedPatient.gender },
                 { label: 'Date of Birth', value: selectedPatient.dob },
-                { label: 'Age', value: formatAge(selectedPatient.age) },
+                { label: 'Age', value: ageTextFromDob(selectedPatient.rawDob) },
               ].map((item, i, arr) => (
                 <div key={item.label} className="apt-detail-info-item">
                   <span className="apt-detail-info-label">{item.label}</span>
