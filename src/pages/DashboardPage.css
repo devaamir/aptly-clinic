@@ -755,3 +755,22 @@
   font-family: 'Manrope', sans-serif;
   margin: 0;
 }
+/* Total Revenue card */
+.dbp-chart-revenue { display: flex; flex-direction: column; }
+.dbp-rev-loading { opacity: 0.6; transition: opacity 0.15s; }
+.dbp-rev-meta { font-size: 12px; color: #636A79; margin-bottom: 8px; }
+.dbp-rev-empty {
+  flex: 1; min-height: 140px; display: flex; align-items: center; justify-content: center; text-align: center;
+  color: #7E8695; font-size: 13px; border: 1px dashed #E0E2E6; border-radius: 8px; padding: 16px;
+}
+.dbp-rev-link {
+  align-self: flex-start; margin-top: 8px; padding: 0; border: 0; background: none; cursor: pointer;
+  font: 600 13px 'Manrope', sans-serif; color: #418EFD;
+}
+.dbp-rev-link:hover { text-decoration: underline; }
+.dbp-rev-tooltip { display: flex; flex-direction: column; gap: 2px; min-width: 120px; }
+.dbp-rev-tooltip-date { font-size: 12px; color: #636A79; }
+.dbp-rev-tooltip-amt { font-size: 14px; font-weight: 700; color: #1C1E22; }
+.dbp-rev-tooltip-sub { font-size: 12px; color: #636A79; }
+/* Three cards when Revenue is hidden (no payment access) */
+@media (min-width: 1025px) { .dbp-stats.dbp-stats--3 { grid-template-columns: repeat(3, 1fr); } }

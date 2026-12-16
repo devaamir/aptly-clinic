@@ -18,6 +18,8 @@ import dotsIcon from '../assets/icons/3dots-icon.svg'
 import doctorProfileImg from '../assets/images/doctor-profile.png'
 import folderIcon from '../assets/images/folder-icon.png'
 import './Doctors.css'
+import { useFeature } from '../context/FeaturesContext'
+import { firstSpecialtyName } from '../utils/doctor'
 
 interface Doctor {
   id: string
@@ -36,7 +38,7 @@ const mapDoctor = (d: AppointmentDoctor): Doctor => ({
   doctorUuid: d.id,
   name: d.name,
   avatar: d.profilePicture || doctorProfileImg,
-  specialty: d.specialties[0]?.name ?? '',
+  specialty: firstSpecialtyName(d.specialties) ?? '',
   phone: d.phoneNumber || '',
   email: d.emailAddress,
   experience: `${d.yearsOfExperience} yrs`,
@@ -102,7 +104,8 @@ const Doctors: FC<{
     d.specialty.toLowerCase().includes(searchQuery.toLowerCase())
   )
 
-  const tabs = (
+  const schedulesOn = useFeature('doctors.schedules')
+  const tabs = !schedulesOn ? null : (
     <div className="doc-tabs" role="tablist" aria-label="Doctors sections">
       {TABS.map(t => (
         <button
@@ -118,7 +121,7 @@ const Doctors: FC<{
     </div>
   )
 
-  if (tab === 'Schedules') {
+  if (tab === 'Schedules' && schedulesOn) {
     return (
       <div className="doc-container doc-container--scroll">
         <div className="doc-header">{tabs}</div>
@@ -246,9 +249,11 @@ const Doctors: FC<{
       {showAdd && (
         <DoctorFormModal
           onClose={() => setShowAdd(false)}
-          onCreated={d => {
+          onCreated={(d, added) => {
             setDoctors(prev => [mapDoctor(d), ...prev])
-            setToast('Doctor added successfully')
+            setToast(added.length
+              ? `Doctor added successfully. Added to clinic: ${added.map(s => s.name).join(', ')}`
+              : 'Doctor added successfully')
           }}
         />
       )}

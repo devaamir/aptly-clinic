@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback } from 'react'
 import PageHeader from '../components/PageHeader'
 import InputBox from '../components/InputBox'
 import Badge from '../components/Badge'
+import { leaveStatusProps } from '../utils/leave'
 import Modal from '../components/Modal'
 import FormField from '../components/FormField'
 import {
@@ -31,14 +32,24 @@ import doctorProfileImg from '../assets/images/doctor-profile.png'
 import './LeaveManagement.css'
 import './Doctors.css'
 
+/** Common leave reasons: one tap fills the reason box (it can still be edited) */
+const LEAVE_REASONS = ['Sick leave', 'Personal leave', 'Vacation', 'Family emergency', 'Conference / training', 'Public holiday']
+
+const LeaveReasonPicks: FC<{ value: string; onPick: (r: string) => void }> = ({ value, onPick }) => (
+  <div className="lm-reason-picks" role="group" aria-label="Common reasons">
+    {LEAVE_REASONS.map(r => {
+      const on = value.trim() === r
+      return (
+        <button key={r} type="button" aria-pressed={on} className={`lm-reason-pick${on ? ' on' : ''}`}
+          onClick={() => onPick(on ? '' : r)}>{r}</button>
+      )
+    })}
+  </div>
+)
+
 type Filter = 'All' | 'Approved' | 'Rejected' | 'Pending' | 'Cancelled'
 
-const statusProps: Record<LeaveStatus, { bgColor: string; textColor: string; dotColor: string }> = {
-  Approved:  { bgColor: '#ECFDF3', textColor: '#027A48', dotColor: '#12B76A' },
-  Rejected:  { bgColor: '#FEF3F2', textColor: '#B42318', dotColor: '#F04438' },
-  Pending:   { bgColor: '#FFFAEB', textColor: '#B54708', dotColor: '#F79009' },
-  Cancelled: { bgColor: '#F2F4F7', textColor: '#344054', dotColor: '#667085' },
-}
+const statusProps = leaveStatusProps
 
 const LeaveManagement: FC = () => {
   const { activeContext } = useAppContext()
@@ -679,9 +690,10 @@ const LeaveManagement: FC = () => {
                   <label className="form-field-label">
                     Reason<span className="form-field-required"> *</span>
                   </label>
+                  <LeaveReasonPicks value={reason} onPick={setReason} />
                   <textarea
                     className="doc-textarea"
-                    placeholder="Enter reason for leave..."
+                    placeholder="Pick one above or type a reason..."
                     style={{ height: 80 }}
                     value={reason}
                     onChange={e => setReason(e.target.value)}
@@ -788,9 +800,10 @@ const LeaveManagement: FC = () => {
                   <label className="form-field-label">
                     Reason<span className="form-field-required"> *</span>
                   </label>
+                  <LeaveReasonPicks value={reason} onPick={setReason} />
                   <textarea
                     className="doc-textarea"
-                    placeholder="Enter reason for leave..."
+                    placeholder="Pick one above or type a reason..."
                     style={{ height: 80 }}
                     value={reason}
                     onChange={e => setReason(e.target.value)}

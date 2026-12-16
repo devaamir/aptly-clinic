@@ -7,6 +7,7 @@ interface BaseProps {
   label: string
   showRequired?: boolean
   error?: string
+  hint?: string
 }
 
 interface InputProps extends BaseProps, InputHTMLAttributes<HTMLInputElement> {
@@ -25,7 +26,7 @@ interface SelectProps extends BaseProps, SelectHTMLAttributes<HTMLSelectElement>
 
 type FormFieldProps = InputProps | SelectProps
 
-const FormField: FC<FormFieldProps> = ({ label, showRequired = true, as, ...props }) => {
+const FormField: FC<FormFieldProps> = ({ label, showRequired = true, as, hint, ...props }) => {
   const inputRef = useRef<HTMLInputElement>(null)
   const inputProps = props as InputProps
   const selectPlaceholder = (props as SelectProps).selectPlaceholder ?? 'Select'
@@ -70,7 +71,7 @@ const FormField: FC<FormFieldProps> = ({ label, showRequired = true, as, ...prop
           )}
         </div>
       )}
-      {error && <span className="form-field-error-msg">{error}</span>}
+      {error ? <span className="form-field-error-msg">{error}</span> : hint && <span className="form-field-hint">{hint}</span>}
     </div>
   )
 }

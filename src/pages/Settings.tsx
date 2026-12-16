@@ -1,6 +1,8 @@
 import type { FC, ChangeEvent } from 'react'
+import { imageFileError, needsCompression, prepareImage } from '../utils/image'
+import ImageCompressing from '../components/ImageCompressing'
 import { useState, useEffect, useRef } from 'react'
-import avatarIcon from '../assets/icons/avatar-icon.svg'
+import clinicPlaceholderImg from '../assets/icons/clinic-placeholder.svg'
 import cameraIcon from '../assets/icons/camera-icon.svg'
 import verifyTickGreen from '../assets/icons/verify-tick-green.svg'
 import { updateClinic, createSubscriptionCheckout, getSubscriptionStatus, getMedicalSystems } from '../services/api'
@@ -8,11 +10,14 @@ import type { MedicalSystem } from '../services/types'
 import { useAppContext } from '../context/AppContext'
 import Modal from '../components/Modal'
 import Toast from '../components/Toast'
+import FollowUpSettings from '../components/FollowUpSettings'
+import ClinicPhotos from '../components/ClinicPhotos'
 import './Settings.css'
 import './Doctors.css'
+import { useFeature, useFeatures } from '../context/FeaturesContext'
 
-type SettingsTab = 'Clinic Profile' | 'Consulting Rooms' | 'Notifications' | 'Security' | 'Billing' | 'Integrations'
-const tabs: SettingsTab[] = ['Clinic Profile', 'Consulting Rooms', 'Notifications', 'Security', 'Billing', 'Integrations']
+type SettingsTab = 'Clinic Profile' | 'Photos' | 'Follow-ups' | 'Consulting Rooms' | 'Notifications' | 'Security' | 'Billing' | 'Integrations'
+const tabs: SettingsTab[] = ['Clinic Profile', 'Photos', 'Follow-ups', 'Consulting Rooms', 'Notifications', 'Security', 'Billing', 'Integrations']
 
 const InfoRow: FC<{ label: string; value: string; editing?: boolean; onChange?: (v: string) => void; multiline?: boolean; error?: string; digitsOnly?: boolean; prefix?: string; placeholder?: string }> = ({ label, value, editing, onChange, multiline, error, digitsOnly, prefix, placeholder }) => (
   <div className="st-info-row">
@@ -172,15 +177,25 @@ const Settings: FC = () => {
   const mc = activeContext?.medicalCenter
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('Clinic Profile')
+  const followUpsOn = useFeature('followUps')
+  const open24On = useFeature('open24Hours')
+  const { refresh: refreshFeatures } = useFeatures()
+  // Photos: managers edit, staff view, doctors don't see it
+  const photosOn = useFeature('clinicPhotos') && !!activeContext && activeContext.role !== 'doctor'
+  const visibleTabs = tabs.filter(t => (t !== 'Follow-ups' || followUpsOn) && (t !== 'Photos' || photosOn))
+  // The switch can turn off while the tab is open (e.g. FEATURE_DISABLED): fall back to the profile
+  useEffect(() => { if (!visibleTabs.includes(activeTab)) setActiveTab('Clinic Profile') }, [visibleTabs, activeTab])
   const [editing, setEditing] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const avatarFileRef = useRef<File | null>(null)
   const [showAvatarModal, setShowAvatarModal] = useState(false)
+  const [compressing, setCompressing] = useState(false)
 
   const emptyProfile = {
     name: '', practice: '', medicalSystemId: '', phone: '', email: '', website: '',
     specialties: [] as string[], about: '', address: '',
     lat: '', lng: '', ownerName: '', ownerPhone: '', ownerEmail: '', avatar: '',
+    open24: false,
   }
   const [profile, setProfile] = useState(emptyProfile)
   const [draft, setDraft] = useState(emptyProfile)
@@ -203,12 +218,13 @@ const Settings: FC = () => {
       ownerPhone: stripCountryCode(mc.creatorManager?.phoneNumber ?? ''),
       ownerEmail: mc.creatorManager?.emailAddress ?? '',
       avatar: mc.profilePicture ?? '',
+      open24: mc.isOpen24Hours === true,
     }
     setProfile(p)
     setDraft(p)
   }, [mc])
 
-  const set = (key: keyof typeof profile) => (v: string) => {
+  const set = (key: Exclude<keyof typeof profile, 'specialties' | 'open24'>) => (v: string) => {
     setDraft(p => ({ ...p, [key]: v }))
     setFieldErrors(p => ({ ...p, [key]: '' }))
   }
@@ -247,6 +263,9 @@ const Settings: FC = () => {
   const handleCancel = () => { setDraft(profile); setEditing(false); setSaveError(''); setFieldErrors({}); avatarFileRef.current = null }
   const handleSave = async () => {
     if (!validateBeforeSave()) return
+    // Check the picture before calling the API (the server rejects it with a 500)
+    const imageError = imageFileError(avatarFileRef.current)
+    if (imageError) { setSaveError(imageError); return }
     setSaving(true)
     setSaveError('')
     try {
@@ -261,6 +280,8 @@ const Settings: FC = () => {
       if (draft.lat) fd.append('latitude', draft.lat)
       if (draft.lng) fd.append('longitude', draft.lng)
       if (avatarFileRef.current) fd.append('profilePicture', avatarFileRef.current)
+      // Feature off for this clinic: don't send it, or the whole save is rejected with 403 FEATURE_DISABLED
+      if (open24On) fd.append('isOpen24Hours', String(draft.open24))
       // map specialty names back to IDs
       draft.specialties.forEach(name => {
         const found = contextSpecialties.find(s => s.name === name)
@@ -268,8 +289,9 @@ const Settings: FC = () => {
       })
       const res = await updateClinic(fd)
       const newAvatar = res.data?.profilePicture ?? draft.avatar
-      setProfile({ ...draft, avatar: newAvatar })
-      setDraft(p => ({ ...p, avatar: newAvatar }))
+      const newOpen24 = typeof res.data?.isOpen24Hours === 'boolean' ? res.data.isOpen24Hours : draft.open24
+      setProfile({ ...draft, avatar: newAvatar, open24: newOpen24 })
+      setDraft(p => ({ ...p, avatar: newAvatar, open24: newOpen24 }))
       setEditing(false)
       setToast('Clinic profile updated successfully')
       avatarFileRef.current = null
@@ -288,11 +310,14 @@ const Settings: FC = () => {
             latitude: parseFloat(draft.lat) || 0,
             longitude: parseFloat(draft.lng) || 0,
             profilePicture: newAvatar,
+            isOpen24Hours: newOpen24,
             specialties: contextSpecialties.filter(s => draft.specialties.includes(s.name)),
           }
         })
       }
     } catch (err: any) {
+      // Switched off for this clinic since the page loaded: refresh the switches so the row disappears
+      if (err.response?.data?.code === 'FEATURE_DISABLED') refreshFeatures()
       setSaveError(err.response?.data?.message || 'Failed to save changes.')
     } finally {
       setSaving(false)
@@ -307,7 +332,7 @@ const Settings: FC = () => {
       </div>
 
       <div className="st-tabs">
-        {tabs.map(tab => (
+        {visibleTabs.map(tab => (
           <button key={tab} className={`st-tab ${activeTab === tab ? 'active' : ''}`} onClick={() => setActiveTab(tab)}>
             {tab}
           </button>
@@ -323,7 +348,7 @@ const Settings: FC = () => {
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                   {saveError && <span style={{ fontSize: 13, color: '#E53E3E' }}>{saveError}</span>}
                   <button className="st-cancel-btn" onClick={handleCancel}>Cancel</button>
-                  <button className="st-edit-btn" onClick={handleSave} disabled={saving}>
+                  <button className="st-edit-btn" onClick={handleSave} disabled={saving || compressing}>
                     {saving ? 'Saving...' : 'Save Changes'}
                   </button>
                 </div>
@@ -338,12 +363,13 @@ const Settings: FC = () => {
               <div className="st-profile-row">
                 <div className="st-avatar-wrap">
                   <img
-                    src={draft.avatar || avatarIcon}
+                    src={draft.avatar || clinicPlaceholderImg}
                     alt="clinic"
                     className="st-avatar"
                     style={{ cursor: 'pointer' }}
                     onClick={() => editing ? fileInputRef.current?.click() : setShowAvatarModal(true)}
                   />
+                  {compressing && <ImageCompressing round />}
                   {editing && (
                     <div className="st-camera-btn" onClick={() => fileInputRef.current?.click()}>
                       <img src={cameraIcon} alt="" style={{ width: 16, height: 16 }} />
@@ -354,13 +380,18 @@ const Settings: FC = () => {
                     type="file"
                     accept="image/*"
                     style={{ display: 'none' }}
-                    onChange={e => {
-                      const file = e.target.files?.[0]
-                      if (file) {
-                        avatarFileRef.current = file
-                        setDraft(p => ({ ...p, avatar: URL.createObjectURL(file) }))
-                      }
+                    onChange={async e => {
+                      const picked = e.target.files?.[0]
                       e.target.value = ''
+                      if (!picked) return
+                      setSaveError('')
+                      // Over 2 MB: shrink it in the browser first; if that fails keep the current picture and say why
+                      if (needsCompression(picked)) setCompressing(true)
+                      const { file, error } = await prepareImage(picked)
+                      setCompressing(false)
+                      if (!file) { setSaveError(error); return }
+                      avatarFileRef.current = file
+                      setDraft(p => ({ ...p, avatar: URL.createObjectURL(file) }))
                     }}
                   />
                 </div>
@@ -390,7 +421,7 @@ const Settings: FC = () => {
                         }}
                       >✕</button>
                       <img
-                        src={draft.avatar || avatarIcon}
+                        src={draft.avatar || clinicPlaceholderImg}
                         alt="clinic"
                         style={{
                           maxWidth: '80vw', maxHeight: '80vh',
@@ -478,6 +509,25 @@ const Settings: FC = () => {
               </div>
               <InfoRow label="About Clinic" value={draft.about} editing={editing} onChange={set('about')} multiline placeholder="Brief description about your clinic" />
               <InfoRow label="Address" value={draft.address} editing={editing} onChange={set('address')} placeholder="Enter full clinic address" />
+              {open24On && (
+                <div className="st-info-row">
+                  <span className="st-info-label">Open 24 hours</span>
+                  {editing ? (
+                    <>
+                      <label className="st-switch">
+                        <input type="checkbox" checked={draft.open24} onChange={e => setDraft(p => ({ ...p, open24: e.target.checked }))} />
+                        <span className="st-switch-track" aria-hidden="true"><span /></span>
+                        {draft.open24 ? 'Yes' : 'No'}
+                      </label>
+                      <span className="st-hint">Turn on if the clinic never closes, for example it has beds or emergency care. Patients see this in the app.</span>
+                    </>
+                  ) : draft.open24 ? (
+                    <span className="st-badge-24">Open 24 hours</span>
+                  ) : (
+                    <span className="st-info-value">No</span>
+                  )}
+                </div>
+              )}
               <div className="st-info-grid">
                 <InfoRow label="Latitude" value={draft.lat} editing={editing} onChange={set('lat')} placeholder="e.g. 12.9716" />
                 <InfoRow label="Longitude" value={draft.lng} editing={editing} onChange={set('lng')} placeholder="e.g. 77.5946" />
@@ -499,7 +549,12 @@ const Settings: FC = () => {
         {activeTab === 'Billing' && (
           <BillingTab />
         )}
-        {activeTab !== 'Clinic Profile' && activeTab !== 'Billing' && (
+        {activeTab === 'Follow-ups' && followUpsOn && <FollowUpSettings />}
+        {activeTab === 'Follow-ups' && !followUpsOn && (
+          <div className="st-placeholder">Follow-ups aren't enabled for this clinic.</div>
+        )}
+        {activeTab === 'Photos' && photosOn && <ClinicPhotos />}
+        {activeTab !== 'Clinic Profile' && activeTab !== 'Billing' && activeTab !== 'Follow-ups' && activeTab !== 'Photos' && (
           <div className="st-placeholder">{activeTab} settings coming soon.</div>
         )}
       </div>

@@ -20,9 +20,11 @@ interface PatientModalProps {
   onClose: () => void
   onCall: () => void
   onCancel: () => void
+  /** Move to another day / doctor; leave out to hide the button */
+  onMove?: () => void
 }
 
-const PatientModal: FC<PatientModalProps> = ({ patient, onClose, onCall, onCancel }) => {
+const PatientModal: FC<PatientModalProps> = ({ patient, onClose, onCall, onCancel, onMove }) => {
   return (
     <Modal onClose={onClose}>
       <div className="modal-header">
@@ -43,6 +45,9 @@ const PatientModal: FC<PatientModalProps> = ({ patient, onClose, onCall, onCance
           <button className="modal-btn call-btn" onClick={onCall}>
             <img src={phoneIcon} alt="" className="modal-btn-icon" /> Call
           </button>
+          {onMove && (
+            <button className="modal-btn call-btn" onClick={onMove}>Move</button>
+          )}
           {(patient.status === 'pending' || patient.status === 'skipped') && (
             <button className="modal-btn cancel-btn" onClick={onCancel}>Cancel Token</button>
           )}

@@ -1,4 +1,6 @@
 import type { FC } from 'react'
+import { needsCompression, prepareImage } from '../utils/image'
+import ImageCompressing from '../components/ImageCompressing'
 import { useState, useRef, useEffect } from 'react'
 import type { ChangeEvent } from 'react'
 import arrowDown from '../assets/icons/arrow-down.svg'
@@ -40,6 +42,7 @@ const CreateClinic: FC<CreateClinicProps> = ({ onCreated, onBack }) => {
     address: '', city: '', pinCode: '', district: '', state: '', country: '', latitude: '', longitude: '',
     ownerName: '', ownerPhone: '', ownerEmail: '',
   })
+  const [open24, setOpen24] = useState(false)
 
   useEffect(() => {
     getMedicalSystems().then(r => { if (r.success) setMedicalSystems(r.data) }).catch(() => {})
@@ -56,9 +59,19 @@ const CreateClinic: FC<CreateClinicProps> = ({ onCreated, onBack }) => {
     setErrors(prev => ({ ...prev, specialties: '' }))
   }
 
-  const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (file) { setAvatarFile(file); setAvatarPreview(URL.createObjectURL(file)) }
+  const [compressing, setCompressing] = useState(false)
+  const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = e.target.files?.[0]
+    e.target.value = ''
+    if (!picked) return
+    // Over 2 MB: shrink it in the browser before it's sent
+    if (needsCompression(picked)) setCompressing(true)
+    const { file, error } = await prepareImage(picked)
+    setCompressing(false)
+    setErrors(prev => ({ ...prev, avatar: error ?? '' }))
+    if (!file) return
+    setAvatarFile(file)
+    setAvatarPreview(URL.createObjectURL(file))
   }
 
   const isValidIndianPhone = (v: string) => /^[6-9]\d{9}$/.test(v.trim())
@@ -118,6 +131,7 @@ const CreateClinic: FC<CreateClinicProps> = ({ onCreated, onBack }) => {
       selectedSpecialtyIds.forEach(id => fd.append('specialtyIds', id))
       fd.append('latitude', form.latitude || '0')
       fd.append('longitude', form.longitude || '0')
+      if (open24) fd.append('isOpen24Hours', 'true')
       await createClinic(fd)
       onCreated()
     } catch (err: any) {
@@ -134,15 +148,17 @@ const CreateClinic: FC<CreateClinicProps> = ({ onCreated, onBack }) => {
     if (active === 0) return (
       <div className="cc-form">
         <h3 className="cc-form-title">Basic Information</h3>
-        <div className="cc-profile-pic" onClick={() => fileInputRef.current?.click()}>
-          <div className="cc-profile-square">
+        <div className="cc-profile-pic" onClick={() => !compressing && fileInputRef.current?.click()}>
+          <div className="cc-profile-square" style={{ position: 'relative' }}>
+            {compressing && <ImageCompressing label="" />}
             {avatarPreview
               ? <img src={avatarPreview} alt="clinic" className="cc-profile-img" />
               : <img src={cameraIcon} alt="" style={{ width: 24, height: 24 }} />
             }
           </div>
           <div className="cc-profile-placeholder-text">
-            <span className="cc-profile-desc">Upload a clinic picture. Max size 5MB</span>
+            <span className="cc-profile-desc">{compressing ? 'Compressing photo…' : 'Upload a clinic picture. Large photos are resized automatically.'}</span>
+            {errors.avatar && <span className="cc-error">{errors.avatar}</span>}
           </div>
           <span className="cc-profile-browse">{avatarPreview ? 'Replace' : 'Browse'}</span>
           <input ref={fileInputRef} type="file" accept="image/*" hidden onChange={handleFile} />
@@ -220,6 +236,15 @@ const CreateClinic: FC<CreateClinicProps> = ({ onCreated, onBack }) => {
           <div className="cc-field-label">Description <span className="cc-optional">(Optional)</span></div>
           <textarea className="cc-textarea" placeholder="Brief description about your clinic"
             value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} rows={3} />
+        </div>
+        <div>
+          <div className="cc-field-label">Open 24 hours <span className="cc-optional">(Optional)</span></div>
+          <label className="cc-switch">
+            <input type="checkbox" checked={open24} onChange={e => setOpen24(e.target.checked)} />
+            <span className="cc-switch-track" aria-hidden="true"><span /></span>
+            {open24 ? 'Yes' : 'No'}
+          </label>
+          <div className="cc-hint">Turn on if the clinic never closes, for example it has beds or emergency care. Patients see this in the app.</div>
         </div>
       </div>
     )
@@ -303,7 +328,7 @@ const CreateClinic: FC<CreateClinicProps> = ({ onCreated, onBack }) => {
           {active > 0 && (
             <button className="cc-btn-back" onClick={() => { setErrors({}); setActive(a => a - 1) }}>Back</button>
           )}
-          <button className="cc-btn-continue" disabled={loading} onClick={handleContinue}>
+          <button className="cc-btn-continue" disabled={loading || compressing} onClick={handleContinue}>
             {active === tabs.length - 1 ? (loading ? 'Creating...' : 'Submit') : 'Continue'}
           </button>
         </div>

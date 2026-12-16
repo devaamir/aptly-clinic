@@ -63,38 +63,165 @@ export interface AppointmentSchedule {
 // Payment tracking, Phase 1 (cash only, backend 2026-12). It only records whether the clinic
 // received the fee; it never blocks booking, printing or queue actions.
 // Fields can be missing right after a deploy (cached queue data), so they are optional; treat missing as unpaid.
-export type PaymentStatus = 'unpaid' | 'paid'
+export type PaymentStatus = 'unpaid' | 'paid' | 'refunded'
+/** Why a token was cancelled; null = cancelled before reasons existed */
+export type CancelReason =
+  | 'patient_app' | 'patient_request'
+  | 'doctor_leave' | 'session_cancelled' | 'schedule_changed' | 'doctor_removed' | 'clinic_other'
 export type PaymentMethod = 'cash' | 'upi' | 'card'
+/** What the server stores: 'credit' = a carried credit covered the whole fee (never sent by us) */
+export type StoredPaymentMethod = PaymentMethod | 'credit'
+export type KeepType = 'carry' | 'other'
+/** Where a credit went, or where it came from */
+export interface CreditLink { appointmentId: string; tokenNumber: number; appointmentDate: string; amount: number }
+/** An open carried credit of a patient at this clinic (GET /patients/:id/payment-credits) */
+export interface PaymentCredit {
+  appointmentId: string; tokenNumber: number; appointmentDate: string
+  doctor: { id: string; name: string } | null
+  paymentAmount: number; paymentMethod: StoredPaymentMethod | null; creditRemaining: number
+  paymentKeptAt: string | null; paymentKeptBy: { id: string; name: string; role: StaffRole } | null
+}
 export type StaffRole = 'medical-center-manager' | 'staff-member' | 'doctor'
 export interface PaymentInfo {
   paymentStatus?: PaymentStatus
   paymentAmount?: number | null   // null when unpaid, or when the doctor has no fee set
   paidAt?: string | null          // ISO, UTC
   paidBy?: { id: string; name: string; role: StaffRole } | null
-  paymentMethod?: PaymentMethod | null  // null when unpaid
+  paymentMethod?: StoredPaymentMethod | null  // null when unpaid; 'credit' when a carried credit covered it all
   paymentNote?: string | null           // optional, max 200 chars
   // Last edit of method/note on a token that was already paid; null until then. paidAt/paidBy never change on an edit.
   paymentEditedAt?: string | null
   paymentEditedBy?: { id: string; name: string; role: StaffRole } | null
+  // Refunded: the original payment above is kept, these are added
+  refundedAt?: string | null
+  refundedBy?: { id: string; name: string; role: StaffRole } | null
+  refundMethod?: PaymentMethod | null
+  refundNote?: string | null
+  // Paid + cancelled, and the clinic kept the money
+  paymentKeptAt?: string | null
+  paymentKeptBy?: { id: string; name: string; role: StaffRole } | null
+  paymentKeptReason?: string | null
+  paymentKeepType?: KeepType | null
+  // Carried credit, on the cancelled source token: what's left, and the tokens that used it
+  creditRemaining?: number | null
+  creditUses?: CreditLink[]
+  // On a token that used a credit. inUse is false once the credit went back (refund / cancel / unpaid)
+  creditFrom?: (CreditLink & { inUse: boolean }) | null
+  creditAmount?: number | null
+  /** New money taken on this token (paymentAmount − creditAmount) */
+  paidNowAmount?: number | null
+  /** The patient's open credit at this clinic, on clinic responses */
+  openCreditTotal?: number
+  /** Server-computed: cancelled + paid + not kept. Missing on servers before refunds. */
+  refundPending?: boolean
+  /** Appointment field, carried here so the payment control can tell a clinic cancellation */
+  cancelReason?: CancelReason | null
+  /** Follow-up tokens: the fee fixed at booking (0 = free follow-up: never unpaid, Mark paid is a 400) */
+  followUpFee?: number | null
+  followUpFeeReason?: FollowUpFeeReason | null
+  followUpFeeOverrideReason?: string | null
+}
+
+// Follow-ups (backend 2026-12). A follow-up is a real token booked from a done / ongoing one.
+export type FollowUpFeeReason = 'rule' | 'full' | 'override'
+export interface FollowUpLink {
+  id: string; tokenNumber: number; appointmentDate: string
+  doctor: { id: string; name: string }
+}
+export interface FollowUpInfo {
+  /** The visit this follows up; null for a normal token */
+  followUpOf?: FollowUpLink | null
+  followUpNote?: string | null
+  /** Follow-ups booked from this token, latest first, cancelled included */
+  followUps?: (FollowUpLink & { tokenStatus: string })[]
+  followUpRootId?: string | null
+}
+// Reschedule (move a token, backend 2026-12). The old token is cancelled with movedTo set; the new
+// one has movedFrom. Missing (not null) on servers without reschedule: then the Move action is hidden.
+export interface MoveLink {
+  appointmentId: string; tokenNumber: number; appointmentDate: string
+  doctor: { id: string; name: string }
+}
+export interface MoveInfo {
+  movedTo?: MoveLink | null
+  movedFrom?: MoveLink | null
+  /** The desk's note, on the old token (not sent to patients) */
+  moveNote?: string | null
+}
+export interface RescheduleRequest {
+  doctorScheduleId: string
+  appointmentDate: string
+  reason: Exclude<CancelReason, 'patient_app'>
+  note?: string
+}
+export interface RescheduleResult {
+  appointment: CreatedAppointment
+  from: {
+    appointmentId: string; tokenNumber: number; appointmentDate: string
+    tokenStatus: 'cancelled'; cancelReason: CancelReason
+    doctor: { id: string; name: string }
+  }
+  payment: { moved: boolean; creditApplied: number; creditLeft: number; amountDue: number }
+}
+export type RescheduleErrorCode =
+  | 'VALIDATION' | 'NO_SESSION' | 'DOCTOR_ON_LEAVE' | 'CANT_MOVE' | 'SAME_SESSION' | 'PAST_DATE'
+  | 'FORBIDDEN' | 'NOT_FOUND' | 'ALREADY_MOVED' | 'ALREADY_HAS_TOKEN' | 'SERVER_ERROR'
+export type FollowUpFeeType = 'free' | 'fixed' | 'percent' | 'full'
+export interface FollowUpRule {
+  enabled: boolean
+  feeType: FollowUpFeeType
+  feeValue: number | null
+  validDays: number
+  sameDoctorOnly: boolean
+  maxPerVisit: number | null
+}
+export interface FollowUpSettings { default: FollowUpRule; doctors: Record<string, FollowUpRule> }
+export interface FollowUpQuote {
+  fee: number | null; fullFee: number | null
+  reason: 'rule' | 'full'
+  /** Show as is, e.g. "Free follow-up (within 7 days of 4 Dec)" */
+  label: string
+  ruleApplies: boolean
+  whyNot: 'too_late' | 'other_doctor' | 'limit_reached' | 'disabled' | null
+  lastFreeDate: string | null
+  usedCount: number
+  maxPerVisit: number | null
+}
+export interface CreateFollowUpRequest {
+  appointmentDate: string; doctorScheduleId: string; doctorId?: string
+  note?: string; fee?: number; feeOverrideReason?: string
 }
 // cashCollected is the total of all methods (name kept from the cash-only first version)
 export interface PaymentSummary {
-  cashCollected: number; paidCount: number; unpaidCount: number
+  cashCollected: number; paidCount: number; unpaidCount: number   // paid only (refunded excluded)
   byMethod?: Record<PaymentMethod, number>
+  refundedAmount?: number; refundedCount?: number; refundsPendingCount?: number
+  carriedAmount?: number; carriedCount?: number   // credits used this session (not in cashCollected)
+  movedCount?: number   // tokens moved out of this session
 }
 export interface PaymentSettings { paymentRoles: StaffRole[] }
 
-export interface Appointment extends PaymentInfo {
+export interface Appointment extends PaymentInfo, FollowUpInfo, MoveInfo {
   id: string; referenceId: string; tokenNumber: number; appointmentDate: string
+  /** Only when the list was asked with ?type= (unconfirmed bookings switch on). Missing = token */
+  kind?: 'token' | 'unconfirmed'
+  /** Only on kind: "unconfirmed" rows. There, id is the unconfirmed booking id, tokenNumber and referenceId are null */
+  unconfirmed?: UnconfirmedRowInfo
   tokenStatus: string; creatorRole: string; cancellerRole: string; createdAt: string; updatedAt: string
   doctor: AppointmentDoctor; patient: AppointmentPatient
-  creator: AppointmentUser; canceller: AppointmentUser
+  creator: AppointmentUser; canceller: AppointmentUser | null
+  /** When it was cancelled (ISO). Not sent by the server yet; don't use updatedAt (payment changes move it) */
+  cancelledAt?: string | null
   schedule: AppointmentSchedule
 }
 export interface Pagination {
   totalItems: number; totalPages: number; currentPage: number; limit: number; hasNextPage: boolean
 }
-export interface AppointmentsResponse { success: boolean; data: Appointment[]; pagination: Pagination }
+export interface AppointmentsResponse {
+  success: boolean; data: Appointment[]; pagination: Pagination
+  /** Only when ?type= is sent */
+  counts?: { unconfirmedOpen: number }
+}
 
 // Auth Contexts
 export interface MedicalCenterCreator { id: string; name: string; phoneNumber: string; emailAddress: string; createdAt: string; updatedAt: string }
@@ -109,6 +236,14 @@ export interface UserMedicalCenter {
   creatorManager: MedicalCenterCreatorManager | null
   specialties: Speciality[]
   medicalSystem?: MedicalSystem
+  /** Clinic never closes (beds / emergency). Display only. Optional only because older cached contexts lack it. */
+  isOpen24Hours?: boolean
+  /** Clinic photo gallery, in order (first = cover). Only sent when the clinicPhotos feature exists. */
+  images?: ClinicImage[]
+}
+/** One photo in the clinic gallery. Separate from profilePicture, which stays the avatar. */
+export interface ClinicImage {
+  id: string; url: string; thumbnailUrl: string; sortOrder: number; uploadedBy: string; createdAt: string
 }
 export interface UserContext { role: string; medicalCenter: UserMedicalCenter }
 export interface ContextsResponse { success: boolean; data: UserContext[] }
@@ -130,8 +265,46 @@ export interface Patient {
   id: string; name: string; referenceId: string; phoneNumber: string
   gender: string | null; dateOfBirth: string | null; createdAt: string; updatedAt: string; deletedAt: null | string
   creator: AppointmentUser; creatorRole: string
+  openCreditTotal?: number
+  /** Completed visits at this clinic */
+  visitCount?: number
+  /** Latest completed visit (YYYY-MM-DD), null if none. Use this for "Last visit", not updatedAt */
+  lastVisitDate?: string | null
 }
 export interface PatientsResponse { success: boolean; data: Patient[] }
+
+// Patient history at the active clinic: GET /patients/:id/appointments. Doctor logins get only
+// their own tokens. Payment fields (and totalPaid / unpaidCount / openCreditTotal) are sent only
+// to roles in the clinic's paymentRoles; hide the payment UI when they're missing.
+export type PatientHistoryFilter = 'all' | 'upcoming' | 'past' | 'cancelled'
+export interface PatientHistoryAppointment extends PaymentInfo, FollowUpInfo, MoveInfo {
+  id: string; referenceId: string; tokenNumber: number; appointmentDate: string
+  tokenStatus: string
+  /** Pending token from an earlier day: never seen */
+  missed: boolean
+  doctor: { id: string; name: string; profilePicture?: string | null; specialties?: { id: string; name: string }[] }
+  schedule: { id: string; startTime: string; stopTime: string } | null
+  createdAt: string; creatorRole: string | null; creator: { id: string; name: string } | null
+  /** Approximate for tokens cancelled before the history release */
+  cancelledAt?: string | null
+  canceller?: { id: string; name: string } | null; cancellerRole?: string | null
+}
+export interface PatientHistorySummary {
+  totalCount: number; visitCount: number; upcomingCount: number; cancelledCount: number
+  skippedCount: number; missedCount: number
+  /** Moved to another day or doctor; not in cancelledCount */
+  movedCount?: number
+  firstVisitDate: string | null; lastVisitDate: string | null
+  lastVisitDoctor: { id: string; name: string } | null
+  nextAppointment: { id: string; appointmentDate: string; tokenNumber: number; doctorName: string; startTime: string } | null
+  totalPaid?: number; unpaidCount?: number; openCreditTotal?: number
+  /** For the doctor dropdown, sorted by count */
+  doctors: { id: string; name: string; count: number }[]
+}
+export interface PatientHistoryResponse {
+  success: boolean
+  data: { summary: PatientHistorySummary; appointments: PatientHistoryAppointment[]; pagination: Pagination }
+}
 export interface PatientSearchResponse { success: boolean; data: Patient[] }
 // Only name and phoneNumber are required. Leave the others out (or null); never send a placeholder date.
 export interface CreatePatientRequest { name: string; phoneNumber: string; gender?: PatientGender | null; dateOfBirth?: string | null }
@@ -152,11 +325,13 @@ export interface CreateAppointmentRequest {
   doctorScheduleId: string
   patientId: string
 }
-export interface CreatedAppointment extends PaymentInfo {
+export interface CreatedAppointment extends PaymentInfo, FollowUpInfo, MoveInfo {
   id: string; referenceId: string; tokenNumber: number; appointmentDate: string
   tokenStatus: string; creatorRole: string; cancellerRole: string; createdAt: string; updatedAt: string
   doctor: AppointmentDoctor; patient: AppointmentPatient
-  creator: AppointmentUser; canceller: AppointmentUser
+  creator: AppointmentUser; canceller: AppointmentUser | null
+  /** When it was cancelled (ISO). Not sent by the server yet; don't use updatedAt (payment changes move it) */
+  cancelledAt?: string | null
   schedule: AppointmentSchedule & { deletedAt: null | string }
   medicalCenter: UserMedicalCenter & { isVerified: boolean; deletedAt: null | string }
 }
@@ -208,7 +383,8 @@ export interface CreateDoctorRequest {
   qualificationIds: string[]
   specialtyIds: string[]
 }
-export interface CreateDoctorResponse { success: boolean; data: AppointmentDoctor }
+/** addedClinicSpecialties: specialties this save added to the active clinic's list (empty when none) */
+export interface CreateDoctorResponse { success: boolean; data: AppointmentDoctor & { addedClinicSpecialties?: Speciality[] } }
 
 export interface UpdateDoctorRequest {
   name?: string
@@ -232,7 +408,7 @@ export interface DoctorSchedule {
 export interface DoctorScheduleResponse { success: boolean; data: DoctorSchedule[] }
 
 // Queue SSE
-export interface QueueAppointment extends PaymentInfo {
+export interface QueueAppointment extends PaymentInfo, FollowUpInfo, MoveInfo {
   id: string
   tokenNumber: number
   tokenStatus: string
@@ -317,6 +493,7 @@ export interface ClinicData {
   country: string; about: string; alternatePhoneNumber: string; websiteUrl: string
   profilePicture: string; isVerified: boolean; createdAt: string; updatedAt: string
   specialties: Speciality[]; medicalSystem: MedicalSystem
+  isOpen24Hours?: boolean
 }
 export interface CreateClinicResponse { success: boolean; data: ClinicData }
 
@@ -393,6 +570,8 @@ export interface DeleteLeaveResponse {
 }
 
 export interface GetLeavesParams {
+  /** Manager/staff: only this doctor's leaves in the active clinic (ignored for doctors) */
+  doctorId?: string
   status?: LeaveStatus
   search?: string
   page?: number
@@ -460,3 +639,121 @@ export interface DateScheduleRequest {
 }
 
 export interface DateScheduleResponse { success: boolean; message?: string; data: ScheduleDay }
+
+// Revenue (backend 2026-12). Net = collected − refunded is the headline everywhere. Money counts on
+// the IST day it moved (paidAt / refundedAt), not the appointment date. Only roles in the clinic's
+// paymentRoles get it; doctor logins see only their own tokens.
+export interface RevenueMoney { net: number; collected: number; refunded: number; paidCount: number }
+export interface DashboardRevenue {
+  thisMonth: RevenueMoney & {
+    startDate: string; endDate: string
+    previousNet: number; previousStartDate: string; previousEndDate: string
+    /** null when the previous amount is 0 */
+    growthPercentage: number | null
+    /** e.g. "vs 1–10 Nov" */
+    compareLabel: string
+  }
+  selectedMonth: RevenueMoney & { month: string; label: string; daily: (RevenueMoney & { date: string })[] }
+  /** Last 12 months, oldest first */
+  months: (RevenueMoney & { month: string; label: string })[]
+  /** YYYY-MM, newest first */
+  availableMonths: string[]
+}
+
+export type RevenueGroupBy = 'day' | 'week' | 'month'
+export interface RevenueTotals extends RevenueMoney {
+  avgPerVisit: number | null
+  refundedCount: number
+  carriedUsed: number
+  keptAmount: number; keptCount: number
+  /** Tokens moved to another day or doctor (not in keptAmount / keptCount) */
+  movedCount?: number
+  pendingCount: number; pendingEstimate: number
+}
+export interface RevenueAnalytics {
+  range: { startDate: string; endDate: string; days: number; groupBy: RevenueGroupBy; label: string }
+  previousRange: { startDate: string; endDate: string; label: string }
+  totals: RevenueTotals & { openCreditTotal: number }
+  previous: RevenueTotals
+  /** % change per totals field; null when the previous value is 0 */
+  growth: Partial<Record<keyof RevenueTotals, number | null>>
+  series: (RevenueMoney & { period: string; label: string })[]
+  byMethod: { method: PaymentMethod; collected: number; refunded: number; net: number; count: number }[]
+  byDoctor: (RevenueMoney & { id: string; name: string | null; avgPerVisit: number | null; pendingCount: number; pendingEstimate: number })[]
+  byCollector: {
+    id: string | null; name: string | null; role: StaffRole | null
+    collected: number; cash: number; upi: number; card: number
+    paymentCount: number; refunded: number
+    refundedByMethod: Record<PaymentMethod, number>
+    /** Cash taken − cash refunded by this person */
+    cashInHand: number
+  }[]
+  /** Mon first; days = how many of that weekday the range has */
+  byWeekday: (RevenueMoney & { weekday: number; name: string; days: number })[]
+}
+export interface RevenueAnalyticsResponse { success: boolean; data: RevenueAnalytics }
+
+// ---------- Unconfirmed bookings ("call me on the day") ----------
+// Separate from appointments: no token number, not in the token limit, queue or estimates
+// until confirmed. Feature switch: booking.unconfirmed (opt-in).
+export type UnconfirmedStatus = 'open' | 'confirmed' | 'cancelled' | 'expired'
+export type UnconfirmedCallResult = 'no_answer' | 'will_call_back' | 'not_coming'
+export type UnconfirmedCancelReason = 'not_coming' | 'booked_elsewhere' | 'wrong_entry' | 'other'
+
+export interface UnconfirmedBooking {
+  id: string
+  status: UnconfirmedStatus
+  appointmentDate: string            // YYYY-MM-DD
+  note: string | null
+  callAttempts: number
+  lastCallResult: UnconfirmedCallResult | null
+  lastCalledAt: string | null
+  patient: { id: string; name: string; phoneNumber: string; gender: string | null; dateOfBirth: string | null; referenceId?: string }
+  doctor: { id: string; name: string }
+  /** The session as it runs that day (one-day time changes applied) */
+  schedule: { id: string; startTime: string; stopTime: string }
+  appointment: { id: string; tokenNumber: number; tokenStatus: string } | null
+  creator: { id: string; name: string } | null
+  createdRole: string
+  createdAt: string
+  confirmedAt: string | null
+  cancelledAt: string | null
+  cancelReason: UnconfirmedCancelReason | null
+  cancelNote: string | null
+  expiredAt: string | null
+  /** Still open, but the doctor is on leave or the session was removed that day */
+  sessionUnavailable: boolean
+  reason: 'leave' | 'session_removed' | null
+}
+
+export interface UnconfirmedSummaryRow {
+  doctorScheduleId: string
+  doctorId: string
+  open: number
+  confirmed: number
+  cancelled: number
+  expired: number
+}
+
+export interface ConfirmUnconfirmedResponse {
+  success: boolean
+  data: { unconfirmedBooking: UnconfirmedBooking; appointment: CreatedAppointment }
+}
+
+/** The extra object on an unconfirmed row of GET /appointments/medical-center?type=… */
+export interface UnconfirmedRowInfo {
+  status: UnconfirmedStatus
+  note: string | null
+  callAttempts: number
+  lastCallResult: UnconfirmedCallResult | null
+  lastCalledAt: string | null
+  sessionUnavailable: boolean
+  reason: 'leave' | 'session_removed' | null
+  /** Free tokens left in that session that day. Open bookings only */
+  freeTokens: number | null
+  appointment: { id: string; tokenNumber: number } | null
+  confirmedAt: string | null
+  cancelReason: UnconfirmedCancelReason | null
+  cancelNote: string | null
+  expiredAt: string | null
+}

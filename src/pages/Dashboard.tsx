@@ -14,6 +14,7 @@ import Modal from '../components/Modal'
 import LeaveManagement from './LeaveManagement'
 import Specialties from './Specialties'
 import Settings from './Settings'
+import Analytics from './Analytics'
 import dashboardIcon from '../assets/icons/dashboard-icon.svg'
 import queueIcon from '../assets/icons/quemanagment-icon.svg'
 import appointmentIcon from '../assets/icons/appointment-icon.svg'
@@ -35,40 +36,60 @@ import arrowDownIcon from '../assets/icons/arrow-down.svg'
 import navExpandIcon from '../assets/icons/nav-expand-icon.svg'
 import { switchContext, getContexts } from '../services/api'
 import { useAppContext } from '../context/AppContext'
+import { useFeatures } from '../context/FeaturesContext'
+import type { FeatureKey } from '../features'
 import './Dashboard.css'
+import clinicPlaceholderImg from '../assets/icons/clinic-placeholder.svg'
 
 type ActivePage = 'Dashboard' | 'Queue Management' | 'Appointments' | 'Instant Appointment' | 'Patients' | 'Doctors' | 'Leave Management' | 'Staff' | 'Finance' | 'Facilities' | 'Medical Records' | 'Lab Results' | 'Analytics' | 'Settings'
 
 interface Doctor { id: string; doctorUuid: string; name: string; avatar: string; specialty: string; phone: string; email: string; experience: string; status: 'Active' | 'Inactive' }
 
-const allNavItems: { label: ActivePage; icon: string; excludeRoles?: string[] }[] = [
-  { label: 'Dashboard', icon: dashboardIcon, excludeRoles: ['doctor'] },
-  { label: 'Queue Management', icon: queueIcon },
-  { label: 'Appointments', icon: appointmentIcon },
-  { label: 'Patients', icon: patientsIcon },
-  { label: 'Doctors', icon: doctorsIcon, excludeRoles: ['doctor'] },
-  { label: 'Leave Management', icon: leaveIcon },
-  { label: 'Instant Appointment', icon: instantAppointmentIcon },
-  { label: 'Staff', icon: staffIcon },
-  { label: 'Finance', icon: financeIcon },
-  { label: 'Facilities', icon: facilitiesIcon },
-  { label: 'Medical Records', icon: medicalRecordsIcon },
-  { label: 'Lab Results', icon: labResultIcon },
-  { label: 'Analytics', icon: analyticsIcon },
+const allNavItems: { label: ActivePage; icon: string; feature: FeatureKey; excludeRoles?: string[] }[] = [
+  { label: 'Dashboard', icon: dashboardIcon, feature: 'dashboard', excludeRoles: ['doctor'] },
+  { label: 'Queue Management', icon: queueIcon, feature: 'queue' },
+  { label: 'Appointments', icon: appointmentIcon, feature: 'appointments' },
+  { label: 'Patients', icon: patientsIcon, feature: 'patients' },
+  { label: 'Doctors', icon: doctorsIcon, feature: 'doctors', excludeRoles: ['doctor'] },
+  { label: 'Leave Management', icon: leaveIcon, feature: 'leave' },
+  { label: 'Instant Appointment', icon: instantAppointmentIcon, feature: 'comingSoon' },
+  { label: 'Staff', icon: staffIcon, feature: 'comingSoon' },
+  { label: 'Finance', icon: financeIcon, feature: 'comingSoon' },
+  { label: 'Facilities', icon: facilitiesIcon, feature: 'comingSoon' },
+  { label: 'Medical Records', icon: medicalRecordsIcon, feature: 'comingSoon' },
+  { label: 'Lab Results', icon: labResultIcon, feature: 'comingSoon' },
+  { label: 'Analytics', icon: analyticsIcon, feature: 'analytics' },
 ]
 
+const COMING_SOON: ActivePage[] = ['Instant Appointment', 'Staff', 'Finance', 'Facilities', 'Medical Records', 'Lab Results']
+const PAGE_FEATURE: Partial<Record<ActivePage, FeatureKey>> = Object.fromEntries(allNavItems.map(i => [i.label, i.feature]))
+
 const Dashboard: FC = () => {
-  const { activeContext, contexts, setTokens, setActiveContext, setContexts, logout, setActiveDoctor } = useAppContext()
+  const { activeContext, contexts, setTokens, setActiveContext, setContexts, logout, setActiveDoctor, activeDoctor } = useAppContext()
+  const { isEnabled } = useFeatures()
   const role = activeContext?.role?.toLowerCase() ?? ''
-  const navItems = allNavItems.filter(item => !item.excludeRoles || !item.excludeRoles.includes(role))
-  const defaultPage: ActivePage = role === 'doctor' ? 'Queue Management' : 'Dashboard'
+  const navItems = allNavItems.filter(item =>
+    (!item.excludeRoles || !item.excludeRoles.includes(role)) && isEnabled(item.feature))
+  // First page this role can open; Settings if the clinic has every page switched off.
+  const pickDefault = (): ActivePage => {
+    const preferred: ActivePage = role === 'doctor' ? 'Queue Management' : 'Dashboard'
+    if (navItems.some(i => i.label === preferred)) return preferred
+    return navItems.find(i => !COMING_SOON.includes(i.label))?.label ?? 'Settings'
+  }
+  const defaultPage = pickDefault()
   const [activePage, setActivePage] = useState<ActivePage>(defaultPage)
 
   // Sync activePage when activeContext loads or changes (handles async context hydration)
   useEffect(() => {
-    const correctDefault: ActivePage = activeContext?.role?.toLowerCase() === 'doctor' ? 'Queue Management' : 'Dashboard'
-    setActivePage(correctDefault)
+    setActivePage(pickDefault())
   }, [activeContext?.role])
+
+  // The page in use was switched off for this clinic — move to one that's still on.
+  const activeFeature = PAGE_FEATURE[activePage]
+  const activePageOff = !!activeFeature && !isEnabled(activeFeature)
+  useEffect(() => {
+    if (activePageOff) navigate(defaultPage)
+  }, [activePageOff])
   const [viewDoctor, setViewDoctor] = useState<DoctorDetail | null>(null)
   const [doctorsTab, setDoctorsTab] = useState<DoctorsTab>('Doctors')
   const [showProfileMenu, setShowProfileMenu] = useState(false)
@@ -136,7 +157,7 @@ const Dashboard: FC = () => {
         </button>
         <nav className="sidebar-nav">
           {navItems.map(item => {
-            const isComingSoon = item.label === 'Instant Appointment' || item.label === 'Staff' || item.label === 'Finance' || item.label === 'Facilities' || item.label === 'Medical Records' || item.label === 'Lab Results' || item.label === 'Analytics'
+            const isComingSoon = COMING_SOON.includes(item.label)
             return (
               <div
                 key={item.label}
@@ -188,7 +209,7 @@ const Dashboard: FC = () => {
             <div style={{ position: 'relative' }} ref={profileMenuRef}>
               <div className="topbar-profile" style={{ cursor: 'pointer' }} onClick={() => setShowProfileMenu(p => !p)}>
                 <img
-                  src={role === 'doctor' && activeDoctor?.profilePicture ? activeDoctor.profilePicture : activeContext?.medicalCenter.profilePicture || 'https://i.pravatar.cc/32?img=20'}
+                  src={role === 'doctor' && activeDoctor?.profilePicture ? activeDoctor.profilePicture : activeContext?.medicalCenter.profilePicture || clinicPlaceholderImg}
                   alt="profile"
                   className="topbar-avatar"
                 />
@@ -203,8 +224,8 @@ const Dashboard: FC = () => {
               {showProfileMenu && (
                 <div className="profile-menu">
                   {contexts.map(c => (
-                    <div key={c.medicalCenter.id + c.role} className={`profile-menu-item ${activeContext?.medicalCenter.id === c.medicalCenter.id && activeContext?.role === c.role ? 'active' : ''}`} onClick={() => { setShowProfileMenu(false); setSwitchTarget({ id: c.medicalCenter.id, name: c.medicalCenter.name, role: c.role, avatar: c.medicalCenter.profilePicture || `https://i.pravatar.cc/32?u=${c.medicalCenter.id}` }) }}>
-                      <img src={c.medicalCenter.profilePicture || `https://i.pravatar.cc/32?u=${c.medicalCenter.id}`} alt={c.medicalCenter.name} className="profile-menu-avatar" />
+                    <div key={c.medicalCenter.id + c.role} className={`profile-menu-item ${activeContext?.medicalCenter.id === c.medicalCenter.id && activeContext?.role === c.role ? 'active' : ''}`} onClick={() => { setShowProfileMenu(false); setSwitchTarget({ id: c.medicalCenter.id, name: c.medicalCenter.name, role: c.role, avatar: c.medicalCenter.profilePicture || clinicPlaceholderImg }) }}>
+                      <img src={c.medicalCenter.profilePicture || clinicPlaceholderImg} alt={c.medicalCenter.name} className="profile-menu-avatar" />
                       <div className="profile-menu-info">
                         <div className="profile-menu-name">{c.medicalCenter.name}</div>
                         <div className="profile-menu-role">{c.role}</div>
@@ -222,7 +243,8 @@ const Dashboard: FC = () => {
           </div>
         </div>
         <div className="topbar-divider" />
-        {activePage === 'Dashboard' && <DashboardPage onViewDoctor={d => navigate('Doctors', d)} />}
+        {activePageOff ? null : <>
+        {activePage === 'Dashboard' && <DashboardPage onViewDoctor={d => navigate('Doctors', d)} onOpenAnalytics={isEnabled('analytics') ? () => navigate('Analytics') : undefined} />}
         {activePage === 'Queue Management' && <QueueManagement />}
         {activePage === 'Appointments' && <Appointments />}
         {activePage === 'Patients' && <Patients />}
@@ -230,6 +252,8 @@ const Dashboard: FC = () => {
         {activePage === 'Doctors' && viewDoctor && <DoctorProfile doctor={viewDoctor} onBack={() => navigate('Doctors')} onEdit={updated => setViewDoctor(updated)} />}
         {activePage === 'Leave Management' && <LeaveManagement />}
         {activePage === 'Settings' && <Settings />}
+        {activePage === 'Analytics' && <Analytics />}
+        </>}
       </main>
     </div>
 

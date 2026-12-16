@@ -6,6 +6,7 @@ import { useAppContext } from '../context/AppContext'
 import AuthLayout from '../components/AuthLayout'
 import arrowLeft from '../assets/icons/arrow-left.svg'
 import './SelectProfile.css'
+import clinicPlaceholderImg from '../assets/icons/clinic-placeholder.svg'
 
 interface SelectProfileProps {
   onSelect: (ctx: UserContext) => void
@@ -72,7 +73,7 @@ const SelectProfile: FC<SelectProfileProps> = ({ onSelect, onBack }) => {
                 }}
               >
                 <img
-                  src={ctx.medicalCenter.profilePicture || `https://i.pravatar.cc/48?u=${ctx.medicalCenter.id}`}
+                  src={ctx.medicalCenter.profilePicture || clinicPlaceholderImg}
                   alt={ctx.medicalCenter.name}
                   className="sp-avatar"
                 />
