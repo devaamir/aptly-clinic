@@ -1,6 +1,6 @@
-import type { PaymentInfo } from '../services/types'
+import type { PaymentInfo, FollowUpInfo, MoveInfo, UnconfirmedBooking } from '../services/types'
 
-export type AptStatus = 'Confirmed' | 'Completed' | 'Cancelled'
+export type AptStatus = 'Confirmed' | 'Completed' | 'Cancelled' | 'Moved' | 'Not confirmed' | "Didn't confirm"
 export type BookingMethod = 'Online' | 'Offline'
 
 export interface Appointment {
@@ -32,6 +32,16 @@ export interface Appointment {
   cancelledOn?: string
   status: AptStatus
   payment?: PaymentInfo  // cash received or not (Phase 1)
+  doctorId?: string
+  followUp?: FollowUpInfo
+  /** Reschedule links; movedTo is undefined (not null) when the server doesn't support moves */
+  move?: MoveInfo
+  scheduleId?: string
+  /** 'unconfirmed' = saved without a token ("I'll call on the day"); uuid is then the unconfirmed booking id */
+  kind?: 'token' | 'unconfirmed'
+  unconf?: UnconfirmedBooking
+  /** Unconfirmed rows: free tokens in that session that day */
+  freeTokens?: number | null
 }
 
 export const bookingProps: Record<BookingMethod, { bgColor: string; textColor: string; dotColor: string }> = {
@@ -42,7 +52,10 @@ export const bookingProps: Record<BookingMethod, { bgColor: string; textColor: s
 export const statusProps: Record<AptStatus, { bgColor: string; textColor: string; dotColor: string }> = {
   Confirmed: { bgColor: '#ECFDF3', textColor: '#027A48', dotColor: '#12B76A' },
   Cancelled: { bgColor: '#FEF3F2', textColor: '#B42318', dotColor: '#F04438' },
+  Moved: { bgColor: '#F2F4F7', textColor: '#475467', dotColor: '#98A2B3' },
   Completed: { bgColor: '#EEF4FF', textColor: '#3538CD', dotColor: '#6172F3' },
+  'Not confirmed': { bgColor: '#FFFAEB', textColor: '#B54708', dotColor: '#F79009' },
+  "Didn't confirm": { bgColor: '#F2F4F7', textColor: '#475467', dotColor: '#98A2B3' },
 }
 
 export const appointments: Appointment[] = [

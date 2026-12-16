@@ -18,6 +18,7 @@ interface PrintOpSheetModalProps {
   payment?: {
     appointmentId: string
     label?: string
+    patientId?: string
     value: PaymentInfo
     canMark: boolean
     onChange: (p: PaymentInfo) => void
@@ -85,6 +86,7 @@ const PrintOpSheetModal: FC<PrintOpSheetModalProps> = ({ data, onClose, payment 
                       onChange={payment.onChange}
                       onError={payment.onError}
                       label={payment.label}
+                      patientId={payment.patientId}
                     />
                   </span>
                 </div>

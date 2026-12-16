@@ -759,3 +759,12 @@
   color: #667085;
   margin-top: 1px;
 }
+
+/* Common leave reasons (Apply / Edit leave) */
+.lm-reason-picks { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.lm-reason-pick {
+  height: 30px; padding: 0 12px; border: 1px solid #E0E2E6; border-radius: 999px; background: #fff;
+  font: 500 13px 'Manrope', sans-serif; color: #344054; cursor: pointer;
+}
+.lm-reason-pick:hover { border-color: #94a3b8; }
+.lm-reason-pick.on { background: #EAF3FF; border-color: #418EFD; color: #175CD3; }

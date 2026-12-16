@@ -1,12 +1,15 @@
 import type { FC } from 'react'
-import { useState, useRef } from 'react'
+import { useState, useRef, useEffect, useCallback } from 'react'
 import Badge from '../components/Badge'
 import Modal from '../components/Modal'
 import FormField from '../components/FormField'
 import DoctorFormModal from '../components/DoctorFormModal'
+import Toast from '../components/Toast'
+import verifyTickGreen from '../assets/icons/verify-tick-green.svg'
 import ModifyScheduleModal from '../components/ModifyScheduleModal'
-import type { DoctorDetail } from '../services/types'
-import { updateDoctorSchedule } from '../services/api'
+import type { DoctorDetail, Leave } from '../services/types'
+import { updateDoctorSchedule, getLeaves } from '../services/api'
+import { leaveStatusProps, formatLeaveDate } from '../utils/leave'
 import doctorProfileImg from '../assets/images/doctor-profile.png'
 import patientsGreenIcon from '../assets/icons/patients-green-icon.svg'
 import patientsRedIcon from '../assets/icons/patients-red-icon.svg'
@@ -18,6 +21,8 @@ import emailIcon from '../assets/icons/email-icon.svg'
 import buildingIcon from '../assets/icons/building-icon.svg'
 import dollarIcon from '../assets/icons/dollar-icon.svg'
 import './DoctorProfile.css'
+import { useFeature } from '../context/FeaturesContext'
+import { firstSpecialtyName } from '../utils/doctor'
 
 
 const statusProps = {
@@ -34,7 +39,39 @@ interface DoctorProfileProps {
 const DoctorProfile: FC<DoctorProfileProps> = ({ doctor, onBack, onEdit }) => {
   const [activeTab, setActiveTab] = useState<'Overview' | 'Schedule' | 'Leaves' | 'Documents'>('Overview')
   const [showEditDoctor, setShowEditDoctor] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
   const showEdit = showEditDoctor
+
+  // Leaves tab: this doctor's leaves in the active clinic, newest first, 20 per page
+  const LEAVES_PAGE_SIZE = 20
+  const [leaves, setLeaves] = useState<Leave[]>([])
+  const [leavesPage, setLeavesPage] = useState(0)
+  const [leavesHasMore, setLeavesHasMore] = useState(false)
+  const [leavesLoading, setLeavesLoading] = useState(false)
+  const [leavesError, setLeavesError] = useState(false)
+  const leavesReqRef = useRef(0)
+
+  const loadLeaves = useCallback(async (page: number) => {
+    const req = ++leavesReqRef.current
+    setLeavesLoading(true)
+    setLeavesError(false)
+    try {
+      const res = await getLeaves({ doctorId: doctor.id, page, limit: LEAVES_PAGE_SIZE })
+      if (req !== leavesReqRef.current) return
+      setLeaves(prev => page === 1 ? res.data : [...prev, ...res.data.filter(l => !prev.some(p => p.id === l.id))])
+      setLeavesPage(page)
+      setLeavesHasMore(res.pagination?.hasNextPage ?? false)
+    } catch {
+      if (req === leavesReqRef.current) setLeavesError(true)
+    } finally {
+      if (req === leavesReqRef.current) setLeavesLoading(false)
+    }
+  }, [doctor.id])
+
+  // Fresh load each time the tab opens or the doctor changes
+  useEffect(() => {
+    if (activeTab === 'Leaves') loadLeaves(1)
+  }, [activeTab, loadLeaves])
 
   const to12Hour = (time: string) => {
     const [h, m] = time.slice(0, 5).split(':')
@@ -53,6 +90,7 @@ const DoctorProfile: FC<DoctorProfileProps> = ({ doctor, onBack, onEdit }) => {
   })
 
   const [showModify, setShowModify] = useState(false)
+  const schedulesOn = useFeature('doctors.schedules')
 
   return (
     <div className="dp-container">
@@ -66,7 +104,7 @@ const DoctorProfile: FC<DoctorProfileProps> = ({ doctor, onBack, onEdit }) => {
               <Badge text="Active" {...statusProps['Active']} />
               <button className="dp-edit-btn" onClick={() => setShowEditDoctor(true)}>Edit Doctor</button>
             </div>
-            <span className="dp-specialty">{doctor.specialties[0]?.name ?? ''}</span>
+            <span className="dp-specialty">{firstSpecialtyName(doctor.specialties) ?? ''}</span>
             <div className="dp-info-row">
               {[
                 { icon: qualificationIcon, value: doctor.qualifications.map(q => q.name).join(', ') || '—' },
@@ -149,7 +187,7 @@ const DoctorProfile: FC<DoctorProfileProps> = ({ doctor, onBack, onEdit }) => {
           <div className="dp-schedule-tab">
             <div className="dp-schedule-tab-header">
               <span className="dp-schedule-tab-title">This Week's Schedule</span>
-              <button className="dp-modify-btn" onClick={() => setShowModify(true)}>Modify Schedule</button>
+              {schedulesOn && <button className="dp-modify-btn" onClick={() => setShowModify(true)}>Modify Schedule</button>}
             </div>
             <div className="dp-week-grid">
               {weekSchedule.map(item => (
@@ -184,34 +222,58 @@ const DoctorProfile: FC<DoctorProfileProps> = ({ doctor, onBack, onEdit }) => {
             </div>
             <table className="dp-table">
               <colgroup>
-                <col style={{ width: '5%' }} />
-                <col style={{ width: '10%' }} />
-                <col style={{ width: '5%' }} />
-                <col style={{ width: '5%' }} />
-                <col style={{ width: '5%' }} />
-                <col style={{ width: '25%' }} />
+                <col style={{ width: '14%' }} />
+                <col style={{ width: '22%' }} />
+                <col style={{ width: '16%' }} />
                 <col />
+                <col style={{ width: '14%' }} />
               </colgroup>
               <thead>
                 <tr>
-                  <th>APPLIED DATE</th>
-                  <th>REASON</th>
-                  <th>START DATE</th>
-                  <th>END DATE</th>
+                  <th>APPLIED ON</th>
+                  <th>LEAVE DATES</th>
                   <th>DURATION</th>
+                  <th>REASON</th>
                   <th>STATUS</th>
                 </tr>
               </thead>
               <tbody>
-                {[].length === 0 ? (
+                {leaves.length === 0 ? (
                   <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', color: '#A0A5B1', fontFamily: 'Manrope', padding: '32px 0', fontSize: 13 }}>
-                      No leave history found.
+                    <td colSpan={5} className="dp-leaves-empty">
+                      {leavesLoading ? 'Loading leaves…' : leavesError ? (
+                        <>Couldn't load leaves. <button type="button" className="dp-leaves-link" onClick={() => loadLeaves(1)}>Try again</button></>
+                      ) : 'No leaves yet.'}
                     </td>
                   </tr>
-                ) : null}
+                ) : leaves.map(l => (
+                  <tr key={l.id}>
+                    <td>{formatLeaveDate(l.appliedDate)}</td>
+                    <td>
+                      {l.startDate === l.endDate
+                        ? formatLeaveDate(l.startDate)
+                        : `${formatLeaveDate(l.startDate)} – ${formatLeaveDate(l.endDate)}`}
+                    </td>
+                    <td>{l.duration}</td>
+                    <td className="dp-leaves-reason">
+                      {l.reason || '—'}
+                      {l.status === 'Rejected' && l.rejectionReason && (
+                        <span className="dp-leaves-rejection">Rejected: {l.rejectionReason}</span>
+                      )}
+                    </td>
+                    <td><Badge text={l.status} {...leaveStatusProps[l.status]} /></td>
+                  </tr>
+                ))}
               </tbody>
             </table>
+            {leaves.length > 0 && (leavesHasMore || leavesError) && (
+              <div className="dp-leaves-more">
+                {leavesError && <span className="dp-leaves-error">Couldn't load more leaves.</span>}
+                <button type="button" className="dp-modify-btn" disabled={leavesLoading} onClick={() => loadLeaves(leavesPage + 1)}>
+                  {leavesLoading ? 'Loading…' : leavesError ? 'Try again' : 'Load more'}
+                </button>
+              </div>
+            )}
           </div>
         )}
         {activeTab === 'Documents' && <div className="dp-tab-placeholder">Documents content coming soon.</div>}
@@ -221,9 +283,14 @@ const DoctorProfile: FC<DoctorProfileProps> = ({ doctor, onBack, onEdit }) => {
         <DoctorFormModal
           doctor={doctor}
           onClose={() => setShowEditDoctor(false)}
-          onUpdated={updated => { onEdit?.(updated); setShowEditDoctor(false) }}
+          onUpdated={(updated, added) => {
+            onEdit?.(updated)
+            setShowEditDoctor(false)
+            if (added.length) setToast(`Added to clinic: ${added.map(s => s.name).join(', ')}`)
+          }}
         />
       )}
+      {toast && <Toast message={toast} onClose={() => setToast(null)} icon={<img src={verifyTickGreen} alt="" />} />}
 
       {showModify && (
         <ModifyScheduleModal

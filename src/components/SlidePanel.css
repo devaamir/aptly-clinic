@@ -11,6 +11,7 @@
   right: 0;
   width: 635px;
   height: 100vh;
+  height: 100dvh;   /* the visible height, so browser toolbars don't hide the bottom */
   background: #fff;
   z-index: 901;
   display: flex;
@@ -55,6 +56,8 @@
 
 .slide-body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 0px 24px;
+  /* Room under the last button (e.g. Cancel Appointment) so it scrolls fully into view */
+  padding: 0 24px calc(24px + env(safe-area-inset-bottom));
 }

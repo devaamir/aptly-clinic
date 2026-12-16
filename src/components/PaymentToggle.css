@@ -5,7 +5,6 @@
   gap: 3px;
   font-family: 'Manrope', sans-serif;
 }
-.pay-cell--detail { align-items: flex-end; text-align: right; max-width: 260px; }
 
 .pay-line { display: inline-flex; align-items: center; gap: 6px; }
 
@@ -119,6 +118,10 @@
   font-family: 'Manrope', sans-serif;
   display: flex;
   flex-direction: column;
+  /* The popup renders inside a table cell / the right-aligned detail panel: don't inherit their text layout */
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: break-word;
 }
 .pay-pop h3 { margin: 0; font-size: 16px; font-weight: 700; color: #0A0A0A; }
 .pay-pop-sub { margin: 6px 0 0; font-size: 13px; color: #636A79; }
@@ -174,3 +177,119 @@
   .pay-pop-actions { flex-wrap: wrap; }
   .pay-undo { flex: 1 1 100%; text-align: left; padding: 4px 0; }
 }
+
+/* Optional "Mark as paid" in the Schedule Appointment form */
+.sch-pay { margin-top: 20px; font-family: 'Manrope', sans-serif; }
+.sch-pay .sch-section-title .pay-opt { font-size: 13px; }
+.sch-pay-fields { display: flex; flex-direction: column; gap: 10px; }
+.sch-pay-error { margin-top: 10px; font-size: 12px; color: #B54708; font-family: 'Manrope', sans-serif; }
+.sch-pay .pay-note-input:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* Cancelled tokens */
+.pay-none { color: #98A2B3; font-size: 14px; }
+.pay-tag--refund { background: #FFFAEB; color: #B54708; border-color: #FEDF89; font-size: 12px; padding: 1px 8px; }
+.pay-record-link {
+  border: 0; background: none; padding: 0; cursor: pointer;
+  font: 600 12px 'Manrope', sans-serif; color: #2879E4;
+}
+.pay-record-link:hover { text-decoration: underline; }
+
+/* Cancel-a-paid-token choice */
+.pay-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
+.pay-choice {
+  display: flex; flex-direction: column; gap: 4px; text-align: left;
+  padding: 12px; border: 1px solid #D0D5DD; border-radius: 10px; background: #fff; cursor: pointer;
+  font-family: 'Manrope', sans-serif;
+}
+.pay-choice strong { font-size: 14px; color: #1A1D1F; }
+.pay-choice span { font-size: 12px; color: #636A79; }
+.pay-choice:hover { border-color: #84ADFF; }
+.pay-choice.on { border-color: #2879E4; background: #F5F9FF; box-shadow: 0 0 0 1px #2879E4; }
+.pay-choice:focus-visible { outline: 2px solid var(--color-accent, #418efd); outline-offset: 2px; }
+.pay-reason-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.pay-pop-error { margin: 12px 0 0; font-size: 13px; color: #F04438; }
+@media (max-width: 480px) { .pay-choices { grid-template-columns: 1fr; } }
+.pay-tag--refunded { background: #F2F4F7; color: #475467; }
+.pay-tag--btn.pay-tag--refunded:hover { border-color: #D0D5DD; }
+.pay-tag--btn.pay-tag--refund:hover { border-color: #F79009; }
+.pay-tag--kept { background: #EFF8FF; color: #175CD3; }
+.pay-tag--btn.pay-tag--kept:hover { border-color: #B2DDFF; }
+
+/* Carried credit */
+.pay-credit-badge {
+  display: inline-flex; align-items: center;
+  margin-left: 2px; padding: 0 6px; border-radius: 999px;
+  background: #EFF8FF; color: #175CD3;
+  font: 600 11px/18px 'Manrope', sans-serif; white-space: nowrap;
+}
+.pay-credit-list { display: grid; gap: 8px; }
+.sch-credit-banner {
+  margin-bottom: 12px; padding: 10px 12px; border-radius: 8px;
+  background: #EFF8FF; color: #175CD3; font: 600 13px 'Manrope', sans-serif;
+}
+.pay-undo--neutral { color: #2879E4; }
+.pay-pop-hint { margin: 12px 0 0; padding: 8px 10px; border-radius: 8px; background: #F2F4F7; font-size: 12px; color: #475467; }
+
+/* Detail panel: a Payment section with the tag in the header and a timeline of what happened */
+.pay-detail { font-family: 'Manrope', sans-serif; }
+.pay-detail-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-bottom: 10px;
+}
+.pay-detail-title { margin: 0; font-size: 14px; font-weight: 600; color: #00001d; }
+.pay-detail-card {
+  background: #f7f7f7; border: 1px solid #e8eaed; border-radius: 12px;
+  padding: 14px 16px;
+}
+.pay-detail-empty { margin: 0; font-size: 13px; color: #7E8695; }
+
+.pay-timeline { list-style: none; margin: 0; padding: 0; }
+.pay-ev { position: relative; display: flex; gap: 12px; padding-bottom: 14px; }
+.pay-ev:last-child { padding-bottom: 0; }
+/* The line joining the dots */
+.pay-ev:not(:last-child)::before {
+  content: ''; position: absolute; left: 4px; top: 14px; bottom: 0;
+  width: 2px; background: #E4E7EC;
+}
+.pay-ev-dot {
+  flex-shrink: 0; width: 10px; height: 10px; margin-top: 4px; border-radius: 50%;
+  background: #98A2B3; box-shadow: 0 0 0 3px #f7f7f7;
+}
+.pay-ev--paid .pay-ev-dot { background: #12B76A; }
+.pay-ev--kept .pay-ev-dot { background: #2E90FA; }
+.pay-ev--credit .pay-ev-dot { background: #fff; border: 2px solid #2E90FA; width: 6px; height: 6px; }
+.pay-ev--refund .pay-ev-dot { background: #F79009; }
+.pay-ev-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pay-ev-title { font-size: 13px; font-weight: 600; color: #1D1E21; }
+.pay-ev--muted .pay-ev-title { font-weight: 500; color: #494F5A; }
+.pay-ev-meta { font-size: 12px; color: #7E8695; }
+.pay-ev-note {
+  margin-top: 4px; padding: 6px 10px; border-radius: 8px;
+  background: #fff; border: 1px solid #EAECF0;
+  font-size: 12px; color: #344054; overflow-wrap: anywhere;
+}
+
+.pay-detail-alert {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-top: 14px; padding: 10px 12px; border-radius: 8px;
+  background: #FFFAEB; border: 1px solid #FEDF89;
+  font-size: 12px; color: #93370D;
+}
+.pay-detail-alert-btn {
+  flex-shrink: 0; padding: 6px 12px; border-radius: 8px; border: 1px solid #FEC84B;
+  background: #fff; color: #B54708; font: 600 12px 'Manrope', sans-serif; cursor: pointer;
+}
+.pay-detail-alert-btn:hover { background: #FEF0C7; }
+.pay-detail-alert-btn:focus-visible { outline: 2px solid var(--color-accent, #418efd); outline-offset: 2px; }
+
+/* Free follow-up: nothing to collect */
+.pay-tag--free { background: #F4F3FF; color: #5925DC; }
+.pay-tag--btn.pay-tag--free:hover { border-color: #BDB4FE; }
+.pay-link { border: 0; background: none; padding: 0; cursor: pointer; font: 600 13px 'Manrope', sans-serif; color: #418EFD; }
+.pay-fee-fields { display: grid; grid-template-columns: 120px 1fr; gap: 10px; margin: 4px 0 12px; }
+.pay-fee-fields label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #636A79; }
+.pay-fee-fields input {
+  height: 36px; padding: 0 10px; border: 1px solid #E0E2E6; border-radius: 8px; background: #fff;
+  font: 500 14px 'Manrope', sans-serif; color: #1C1E22;
+}
+.pay-fee-fields input[aria-invalid="true"] { border-color: #F04438; }

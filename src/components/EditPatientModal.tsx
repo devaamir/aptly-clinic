@@ -142,6 +142,7 @@ const EditPatientModal: FC<EditPatientModalProps> = ({ patient, appointmentId, o
               step="any"
               inputMode="decimal"
               title="Years, or years.months (0.8 = 8 months)"
+              hint="e.g. 0.8 = 8 months, 2.7 = 2y 7m"
               showRequired={false}
               value={age}
               error={errors.age}

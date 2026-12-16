@@ -114,16 +114,27 @@ export const getAppointments = (
   limit = 20,
   filters: {
     paymentStatus?: import("./types").PaymentStatus;
+    refundPending?: boolean;
+    openCredit?: boolean;
+    moved?: boolean; // true = only tokens moved out
     startDate?: string;
     endDate?: string;
     search?: string; // 2–100 characters; leave out otherwise (1 character → 400)
+    // Unconfirmed bookings: only send when useFeature('booking.unconfirmed') is true
+    type?: "all" | "unconfirmed";
+    unconfirmedStatus?: import("./types").UnconfirmedStatus[];
   } = {}
 ) => {
   const q = new URLSearchParams({ page: String(page), limit: String(limit) });
   if (filters.paymentStatus) q.set("paymentStatus", filters.paymentStatus);
+  if (filters.refundPending) q.set("refundPending", "true");
+  if (filters.openCredit) q.set("openCredit", "true");
+  if (filters.moved !== undefined) q.set("moved", String(filters.moved));
   if (filters.startDate) q.set("startDate", filters.startDate);
   if (filters.endDate) q.set("endDate", filters.endDate);
   if (filters.search) q.set("search", filters.search);
+  if (filters.type) q.set("type", filters.type);
+  if (filters.type && filters.unconfirmedStatus?.length) q.set("unconfirmedStatus", filters.unconfirmedStatus.join(","));
   return api.get<AppointmentsResponse>(`/appointments/medical-center?${q}`);
 };
 
@@ -131,7 +142,18 @@ export const getAppointments = (
 // method or note for a token that's already paid updates only those two fields; unpaid clears everything.
 export type UpdatePaymentBody =
   | { paymentStatus: "paid"; paymentMethod: import("./types").PaymentMethod; paymentNote?: string | null }
-  | { paymentStatus: "unpaid" };
+  | { paymentStatus: "unpaid" }   // mistakes only; refused on a refunded token
+  | { paymentStatus: "refunded"; refundMethod?: import("./types").PaymentMethod; refundNote?: string | null }
+  | { paymentStatus: "paid"; undoRefund: true }
+  // Use a carried credit; paymentMethod is for the extra when the fee is higher than the credit
+  | { paymentStatus: "paid"; useCreditFrom: string; paymentMethod?: import("./types").PaymentMethod; paymentNote?: string | null }
+  // paid + cancelled only. carry: reason optional; other: reason required
+  | { keep: true; keepType: import("./types").KeepType; keptReason?: string };
+
+export const getPaymentCredits = (patientId: string) =>
+  api.get<{ success: boolean; data: { totalRemaining: number; credits: import("./types").PaymentCredit[] } }>(
+    `/patients/${patientId}/payment-credits`
+  );
 
 export const updateAppointmentPayment = (appointmentId: string, body: UpdatePaymentBody) =>
   api.patch<{ success: boolean; data: import("./types").PaymentInfo }>(
@@ -145,8 +167,65 @@ export const getPaymentSettings = () =>
     "/clinics/me/payment-settings"
   );
 
+// Clinic photo gallery (feature "clinicPhotos"). Upload/delete/reorder are manager-only.
+// Errors: { success: false, code, message } with code PHOTO_LIMIT, INVALID_FILE_TYPE,
+// FILE_TOO_LARGE, INVALID_ORDER, FEATURE_DISABLED or NOT_FOUND.
+export const getClinicImages = () =>
+  api.get<{ success: boolean; data: import("./types").ClinicImage[] }>("/clinics/me/images");
+
+/** One file per request; onProgress gets 0–100. */
+export const uploadClinicImage = (file: File | Blob, fileName: string, onProgress?: (pct: number) => void) => {
+  const fd = new FormData();
+  fd.append("image", file, fileName);
+  return client
+    .post<{ success: boolean; data: import("./types").ClinicImage }>("/clinics/me/images", fd, {
+      headers: { "Content-Type": "multipart/form-data" },
+      onUploadProgress: (e) => {
+        if (onProgress && e.total) onProgress(Math.round((e.loaded / e.total) * 100));
+      },
+    })
+    .then((r) => r.data);
+};
+
+export const deleteClinicImage = (imageId: string) =>
+  api.delete<{ success: boolean }>(`/clinics/me/images/${imageId}`);
+
+/** Send every id, in the new order. The first becomes the cover. */
+export const reorderClinicImages = (ids: string[]) =>
+  api.patch<{ success: boolean; data?: import("./types").ClinicImage[] }>("/clinics/me/images/order", { ids });
+
+// Per-clinic feature switches (docs/clinic-features-backend-spec.md). Missing keys = on.
+export const getClinicFeatures = () =>
+  api.get<{ success: boolean; data: { features: Record<string, boolean>; updatedAt: string | null } }>(
+    "/clinics/me/features"
+  );
+
 export const createAppointment = (body: CreateAppointmentRequest) =>
   api.post<CreateAppointmentResponse>("/appointments", body);
+
+// ---------- Follow-ups ----------
+export const getFollowUpSettings = () =>
+  api.get<{ success: boolean; data: import("./types").FollowUpSettings }>("/clinics/me/follow-up-settings");
+/** Manager only. doctors is merged; { [id]: null } removes that doctor's rule */
+export const updateFollowUpSettings = (body: {
+  default?: import("./types").FollowUpRule;
+  doctors?: Record<string, import("./types").FollowUpRule | null>;
+}) => api.put<{ success: boolean; data: import("./types").FollowUpSettings }>("/clinics/me/follow-up-settings", body);
+/** 400 when the source token isn't done or ongoing */
+export const getFollowUpQuote = (appointmentId: string, date: string, doctorId?: string) => {
+  const q = new URLSearchParams({ date });
+  if (doctorId) q.set("doctorId", doctorId);
+  return api.get<{ success: boolean; data: import("./types").FollowUpQuote }>(`/appointments/${appointmentId}/follow-up-quote?${q}`);
+};
+/** Same response and booking errors as createAppointment. fee is for payment roles only (403 otherwise) */
+export const createFollowUp = (appointmentId: string, body: import("./types").CreateFollowUpRequest) =>
+  api.post<CreateAppointmentResponse>(`/appointments/${appointmentId}/follow-up`, body);
+/** Payment roles only, unpaid tokens only */
+/** Move a waiting / skipped token to another date, session or doctor (clinic users only) */
+export const rescheduleAppointment = (appointmentId: string, body: import("./types").RescheduleRequest) =>
+  api.post<{ success: boolean; data: import("./types").RescheduleResult }>(`/appointments/${appointmentId}/reschedule`, body);
+export const updateFollowUpFee = (appointmentId: string, fee: number, reason?: string) =>
+  api.patch<{ success: boolean; data: import("./types").PaymentInfo }>(`/appointments/${appointmentId}/follow-up-fee`, { fee, ...(reason ? { reason } : {}) });
 
 export const getContexts = () => api.get<ContextsResponse>("/auth/contexts");
 
@@ -158,6 +237,18 @@ export const switchContext = (role: string, medicalCenterId: string) =>
   });
 
 export const getPatients = () => api.get<PatientsResponse>("/patients");
+
+// One patient's tokens at the active clinic. summary is the same for every filter / doctor / page.
+export const getPatientAppointments = (
+  patientId: string,
+  { filter = "all", doctorId, page = 1, limit = 20 }: {
+    filter?: import("./types").PatientHistoryFilter; doctorId?: string; page?: number; limit?: number
+  } = {}
+) => {
+  const q = new URLSearchParams({ filter, page: String(page), limit: String(limit) });
+  if (doctorId) q.set("doctorId", doctorId);
+  return api.get<import("./types").PatientHistoryResponse>(`/patients/${patientId}/appointments?${q}`);
+};
 
 export const searchPatients = (phoneNumber: string) =>
   api.get<PatientSearchResponse>(
@@ -255,6 +346,7 @@ export const updateDoctorSchedule = (
 // Leave Management
 export const getLeaves = (params: import("./types").GetLeavesParams = {}) => {
   const query = new URLSearchParams();
+  if (params.doctorId) query.set("doctorId", params.doctorId);
   if (params.status) query.set("status", params.status);
   if (params.search) query.set("search", params.search);
   if (params.page != null) query.set("page", String(params.page));
@@ -309,10 +401,8 @@ export const createSSE = (
   }) as unknown as EventSource;
   es.onmessage = (e) => {
     try {
-      console.log(e.data);
       onMessage(JSON.parse(e.data));
     } catch {
-      console.log(e.data);
       onMessage(e.data);
     }
   };
@@ -340,12 +430,29 @@ export const subscribeQueue = (
     onError
   );
 
+// Cancel extras: cancel and settle the money in one transaction. On a 400 nothing changes.
+export interface CancelOptions {
+  cancelReason?: import("./types").CancelReason;
+  paymentAction?: "refund" | "keep";
+  paymentActionNote?: string;   // keep (other): required reason; keep (carry) / refund: optional
+  keepType?: import("./types").KeepType;   // required with keep
+  refundMethod?: import("./types").PaymentMethod;
+}
+export interface StatusUpdateResult {
+  tokenStatus: string;
+  cancelReason?: import("./types").CancelReason | null;
+  paymentActionApplied?: boolean;
+  payment?: import("./types").PaymentInfo;
+}
+
 export const updateAppointmentStatus = (
   appointmentId: string,
-  tokenStatus: "pending" | "done" | "cancelled" | "skipped" | "ongoing"
+  tokenStatus: "pending" | "done" | "cancelled" | "skipped" | "ongoing",
+  cancel?: CancelOptions
 ) =>
-  api.patch<{ success: boolean }>(`/appointments/${appointmentId}/status`, {
+  api.patch<{ success: boolean; data?: StatusUpdateResult }>(`/appointments/${appointmentId}/status`, {
     tokenStatus,
+    ...(tokenStatus === "cancelled" ? cancel : {}),
   });
 
 export const pauseSchedule = (
@@ -405,7 +512,7 @@ export const getSubscriptionStatus = () =>
   }>("/subscriptions/status");
 
 export interface DashboardData {
-  todayAppointmentCounts: { confirmedCount: number; cancelledCount: number };
+  todayAppointmentCounts: { confirmedCount: number; cancelledCount: number; movedCount?: number };
   monthlyAppointments: {
     currentCount: number;
     previousCount: number;
@@ -420,6 +527,7 @@ export interface DashboardData {
     month: string;
     confirmedCount: number;
     cancelledCount: number;
+    movedCount?: number; // not in cancelledCount
   }[];
   todayDoctors: {
     id: string;
@@ -442,6 +550,8 @@ export interface DashboardData {
     patient: { id: string; name: string };
     doctor: { id: string; name: string };
   }[];
+  /** Missing for roles not in the clinic's paymentRoles */
+  revenue?: import("./types").DashboardRevenue;
 }
 
 // Doctor Schedules screen
@@ -472,10 +582,20 @@ export const resetDoctorScheduleForDate = (doctorId: string, date: string, force
     `/doctors/${doctorId}/schedule/date/${date}${force ? "?force=true" : ""}`
   )
 
-export const getDashboard = (medicalCenterId: string) =>
+// revenueMonth (YYYY-MM) only changes revenue.selectedMonth; a future month is a 400
+export const getDashboard = (medicalCenterId: string, revenueMonth?: string) =>
   api.get<{ success: boolean; data: DashboardData }>(
-    `/ui/dashboard?medicalCenterId=${medicalCenterId}`
+    `/ui/dashboard?medicalCenterId=${medicalCenterId}${revenueMonth ? `&revenueMonth=${revenueMonth}` : ""}`
   );
+
+// Revenue analytics for the active clinic. Defaults: 1st of this month → today. Max 366 days; 403 without payment access.
+export const getRevenueAnalytics = (params: {
+  startDate?: string; endDate?: string; groupBy?: import("./types").RevenueGroupBy; doctorId?: string
+} = {}) => {
+  const q = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => { if (v) q.set(k, v) });
+  return api.get<import("./types").RevenueAnalyticsResponse>(`/analytics/revenue?${q}`);
+};
 
 export const updateClinic = (body: FormData) =>
   client
@@ -487,3 +607,45 @@ export const updateClinic = (body: FormData) =>
       }
     )
     .then((r) => r.data);
+
+// ─── Unconfirmed bookings ("call me on the day") ─────────────────────────────
+// Only call these when useFeature('booking.unconfirmed') is true; otherwise every one is a 403.
+
+type UB = import("./types").UnconfirmedBooking;
+
+export const createUnconfirmedBooking = (body: {
+  patientId: string; doctorScheduleId: string; appointmentDate: string; note?: string
+}) => api.post<{ success: boolean; data: UB }>("/unconfirmed-bookings", body);
+
+export const getUnconfirmedBookings = (params: {
+  date: string; doctorScheduleId?: string; doctorId?: string; status?: import("./types").UnconfirmedStatus[]
+}) => {
+  const q = new URLSearchParams({ date: params.date });
+  if (params.doctorScheduleId) q.set("doctorScheduleId", params.doctorScheduleId);
+  if (params.doctorId) q.set("doctorId", params.doctorId);
+  if (params.status?.length) q.set("status", params.status.join(","));
+  return api.get<{ success: boolean; data: UB[] }>(`/unconfirmed-bookings?${q}`);
+};
+
+/** One row per session that has any; a missing session means 0 */
+export const getUnconfirmedSummary = (date: string) =>
+  api.get<{ success: boolean; data: import("./types").UnconfirmedSummaryRow[] }>(
+    `/unconfirmed-bookings/summary?date=${date}`
+  );
+
+/** Creates a real token exactly like POST /appointments. SESSION_FULL when there's no free token */
+export const confirmUnconfirmedBooking = (id: string, note?: string) =>
+  api.post<import("./types").ConfirmUnconfirmedResponse>(
+    `/unconfirmed-bookings/${id}/confirm`,
+    note ? { note } : {}
+  );
+
+export const logUnconfirmedCall = (id: string, result: import("./types").UnconfirmedCallResult) =>
+  api.post<{ success: boolean; data: UB }>(`/unconfirmed-bookings/${id}/calls`, { result });
+
+export const updateUnconfirmedBooking = (id: string, body: {
+  doctorScheduleId?: string; appointmentDate?: string; note?: string | null
+}) => api.patch<{ success: boolean; data: UB }>(`/unconfirmed-bookings/${id}`, body);
+
+export const cancelUnconfirmedBooking = (id: string, reason: import("./types").UnconfirmedCancelReason, note?: string) =>
+  api.post<{ success: boolean; data: UB }>(`/unconfirmed-bookings/${id}/cancel`, { reason, ...(note ? { note } : {}) });

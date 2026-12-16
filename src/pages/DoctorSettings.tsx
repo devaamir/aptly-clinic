@@ -1,4 +1,6 @@
 import type { FC, ChangeEvent } from 'react'
+import { needsCompression, prepareImage } from '../utils/image'
+import ImageCompressing from '../components/ImageCompressing'
 import { useState, useEffect, useRef } from 'react'
 import avatarIcon from '../assets/icons/avatar-icon.svg'
 import cameraIcon from '../assets/icons/camera-icon.svg'
@@ -60,6 +62,7 @@ const DoctorSettings: FC = () => {
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [showAvatarModal, setShowAvatarModal] = useState(false)
+  const [compressing, setCompressing] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const avatarFileRef = useRef<File | null>(null)
 
@@ -203,7 +206,7 @@ const DoctorSettings: FC = () => {
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                   {saveError && <span style={{ fontSize: 13, color: '#E53E3E' }}>{saveError}</span>}
                   <button className="st-cancel-btn" onClick={handleCancel}>Cancel</button>
-                  <button className="st-edit-btn" onClick={handleSave} disabled={saving}>
+                  <button className="st-edit-btn" onClick={handleSave} disabled={saving || compressing}>
                     {saving ? 'Saving...' : 'Save Changes'}
                   </button>
                 </div>
@@ -225,6 +228,7 @@ const DoctorSettings: FC = () => {
                     style={{ cursor: 'pointer' }}
                     onClick={() => editing ? fileInputRef.current?.click() : setShowAvatarModal(true)}
                   />
+                  {compressing && <ImageCompressing round />}
                   {editing && (
                     <div className="st-camera-btn" onClick={() => fileInputRef.current?.click()}>
                       <img src={cameraIcon} alt="" style={{ width: 16, height: 16 }} />
@@ -235,13 +239,18 @@ const DoctorSettings: FC = () => {
                     type="file"
                     accept="image/*"
                     style={{ display: 'none' }}
-                    onChange={e => {
-                      const file = e.target.files?.[0]
-                      if (file) {
-                        avatarFileRef.current = file
-                        setDraft(p => ({ ...p, avatar: URL.createObjectURL(file) }))
-                      }
+                    onChange={async e => {
+                      const picked = e.target.files?.[0]
                       e.target.value = ''
+                      if (!picked) return
+                      setSaveError('')
+                      // Over 2 MB: shrink it in the browser first; if that fails keep the current picture and say why
+                      if (needsCompression(picked)) setCompressing(true)
+                      const { file, error } = await prepareImage(picked)
+                      setCompressing(false)
+                      if (!file) { setSaveError(error); return }
+                      avatarFileRef.current = file
+                      setDraft(p => ({ ...p, avatar: URL.createObjectURL(file) }))
                     }}
                   />
                 </div>

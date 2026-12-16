@@ -13,7 +13,10 @@ import doctorProfileImg from '../assets/images/doctor-profile.png'
 import userProfileImg from '../assets/images/user-profile.png'
 import './DashboardPage.css'
 
-import type { DoctorDetail, SessionStatus } from '../services/types'
+import type { DashboardRevenue, DoctorDetail, SessionStatus } from '../services/types'
+import { formatRupees } from '../utils/payment'
+import { useFeature } from '../context/FeaturesContext'
+import { firstSpecialtyName } from '../utils/doctor'
 
 const formatNum = (n: number) => n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K` : `${n}`
 
@@ -42,16 +45,16 @@ const DoctorStatus = ({ session, isLive, isOnLeave, sessionStatus }: { session: 
   // Prefer the backend's sessionStatus when present.
   if (sessionStatus === 'live') return <span className="dbp-doctor-status live">• Live</span>
   if (sessionStatus === 'ended') return <span className="dbp-doctor-status ended">• Session ended</span>
-  if (sessionStatus === 'not_started') return <span className="dbp-doctor-status not-started">• Not started</span>
   // isLive now comes from the session table on the backend (not appointment counts).
   // Trust it directly — do not override with a client-side time calculation.
-  if (isLive) return <span className="dbp-doctor-status live">• Live</span>
-  // Check if we're within the schedule window to show "Not started" vs "Booking open"
+  if (sessionStatus !== 'not_started' && isLive) return <span className="dbp-doctor-status live">• Live</span>
+  // Not live yet ('not_started' or no status): before the start time it's "Booking open",
+  // from the start time on the doctor is late, so "Not started".
   const now = new Date()
   const cur = now.getHours() * 60 + now.getMinutes()
   const parts = session.split('–').map(s => s.trim())
-  if (parts.length < 2) return null
-  const start = parse12h(parts[0])
+  const start = parts.length >= 2 ? parse12h(parts[0]) : NaN
+  if (Number.isNaN(start)) return sessionStatus === 'not_started' ? <span className="dbp-doctor-status not-started">• Not started</span> : null
   // Past the start time (including after the scheduled end) without the session being started.
   if (cur >= start) return <span className="dbp-doctor-status not-started">• Not started</span>
   return <span className="dbp-doctor-status booking">• Booking open</span>
@@ -71,13 +74,32 @@ const AptTooltip = ({ active, payload }: { active?: boolean; payload?: { name: s
   )
 }
 
-const months = ['Jan 25', 'Feb 25', 'Mar 25', 'Apr 25', 'May 25', 'Jun 25', 'Jul 25', 'Aug 25', 'Sep 25', 'Oct 25', 'Nov 25', 'Dec 25']
+// "2026-12" → "Dec 2026"
+const monthName = (m: string) => new Date(`${m}-01T00:00:00`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })
+const pct = (g: number) => `${g > 0 ? '+' : ''}${Number.isInteger(g) ? g : g.toFixed(1)}%`
+/** % change, null when there's nothing to compare with (same rule as the backend) */
+const growthOf = (cur: number, prev: number) => (prev === 0 ? null : Math.round(((cur - prev) / Math.abs(prev)) * 1000) / 10)
 
-const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void }> = ({ onViewDoctor }) => {
+const RevenueTooltip = ({ active, payload }: { active?: boolean; payload?: { payload: DashboardRevenue['selectedMonth']['daily'][number] }[] }) => {
+  if (!active || !payload?.length) return null
+  const d = payload[0].payload
+  return (
+    <div className="dbp-tooltip dbp-rev-tooltip">
+      <div className="dbp-rev-tooltip-date">{new Date(`${d.date}T00:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</div>
+      <div className="dbp-rev-tooltip-amt">{formatRupees(d.net)}</div>
+      <div className="dbp-rev-tooltip-sub">{d.paidCount} paid{d.refunded > 0 ? ` · ${formatRupees(d.refunded)} refunded` : ''}</div>
+    </div>
+  )
+}
+
+const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void; onOpenAnalytics?: () => void }> = ({ onViewDoctor, onOpenAnalytics }) => {
+  const paymentsOn = useFeature('payments')
   const { activeContext, setTodayDoctors } = useAppContext()
   const [data, setData] = useState<DashboardData | null>(null)
   const [loading, setLoading] = useState(true)
-  const [revenueMonth, setRevenueMonth] = useState('Jan 25')
+  // Month shown in Total Revenue ('' = the current month, which the first load returns)
+  const [revenueMonth, setRevenueMonth] = useState('')
+  const [revenueLoading, setRevenueLoading] = useState(false)
 
   useEffect(() => {
     const id = activeContext?.medicalCenter.id
@@ -86,20 +108,50 @@ const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void }> = ({ onVie
       setData(res.data)
       if (res.data) setTodayDoctors(id, res.data.todayDoctors)
     }).catch(() => { }).finally(() => setLoading(false))
+    setRevenueMonth('')
   }, [activeContext?.medicalCenter.id])
 
+  // Picking another month only swaps revenue.selectedMonth
+  const pickRevenueMonth = (month: string) => {
+    const id = activeContext?.medicalCenter.id
+    if (!id) return
+    setRevenueMonth(month)
+    setRevenueLoading(true)
+    getDashboard(id, month).then(res => {
+      const next = res.data?.revenue
+      if (next) setData(cur => (cur ? { ...cur, revenue: { ...(cur.revenue ?? next), selectedMonth: next.selectedMonth } } : cur))
+    }).catch(() => { }).finally(() => setRevenueLoading(false))
+  }
+
+  // Every token booked for today, so the number matches its "confirmed, cancelled, moved" breakdown
   const aptToday = (data?.todayAppointmentCounts.confirmedCount ?? 0) + (data?.todayAppointmentCounts.cancelledCount ?? 0)
+    + (data?.todayAppointmentCounts.movedCount ?? 0)
   const activePatients = data?.patients.currentCount ?? 0
   const totalPatients = data?.patients.currentCount ?? 0
   const patientGrowth = data?.patients.growthPercentage ?? 0
   const monthlyGrowth = data?.monthlyAppointments.growthPercentage ?? 0
 
-  const stats = [
-    { label: "Today's Appointments", value: String(aptToday), icon: appointmentBlueIcon, sub: `${data?.todayAppointmentCounts.confirmedCount ?? 0} confirmed, ${data?.todayAppointmentCounts.cancelledCount ?? 0} cancelled` },
+  type Stat = { label: string; value: string; icon: string; sub: string; badge?: string; arrow?: string; negative?: boolean }
+  const stats: Stat[] = [
+    { label: "Today's Appointments", value: String(aptToday), icon: appointmentBlueIcon, sub: `${data?.todayAppointmentCounts.confirmedCount ?? 0} confirmed, ${data?.todayAppointmentCounts.cancelledCount ?? 0} cancelled${data?.todayAppointmentCounts.movedCount ? `, ${data.todayAppointmentCounts.movedCount} moved` : ''}` },
     { label: 'Active Patients', value: formatNum(activePatients), icon: patientsBlueIcon, badge: `${monthlyGrowth > 0 ? '+' : ''}${monthlyGrowth.toFixed(0)}%`, arrow: monthlyGrowth >= 0 ? upArrowGreen : downArrowRed, sub: 'this month', negative: monthlyGrowth < 0 },
     { label: 'Total Patients', value: formatNum(totalPatients), icon: patientsBlueIcon, badge: `${patientGrowth > 0 ? '+' : ''}${patientGrowth.toFixed(0)}%`, arrow: patientGrowth >= 0 ? upArrowGreen : downArrowRed, sub: 'From the last month', negative: patientGrowth < 0 },
-    { label: 'Revenue', value: '₹0', icon: growIcon, badge: '+0%', arrow: upArrowGreen, sub: 'From the last month', negative: false },
   ]
+  // Only for roles that handle payments (the backend leaves revenue out otherwise)
+  // Hidden when the clinic has payments switched off
+  const revenue = paymentsOn ? data?.revenue : undefined
+  if (revenue) {
+    const g = revenue.thisMonth.growthPercentage
+    stats.push({
+      label: 'Revenue this month',
+      value: formatRupees(revenue.thisMonth.net),
+      icon: growIcon,
+      badge: g != null ? pct(g) : revenue.thisMonth.net > 0 ? 'New' : '',
+      arrow: g != null ? (g >= 0 ? upArrowGreen : downArrowRed) : '',
+      sub: revenue.thisMonth.compareLabel,
+      negative: g != null && g < 0,
+    })
+  }
 
   const appointmentData = (data?.yearlyAppointments ?? []).map(a => ({
     month: MONTH_SHORT[a.month] ?? a.month,
@@ -107,7 +159,18 @@ const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void }> = ({ onVie
     cancelled: a.cancelledCount,
   }))
 
-  const revenueData = appointmentData.map(a => ({ month: a.month, value: 0 }))
+  // Total Revenue card: the picked month, compared with the month before (current month: same days of last month)
+  const selMonth = revenue?.selectedMonth
+  const isCurrentMonth = !!revenue && selMonth?.month === revenue.thisMonth.startDate.slice(0, 7)
+  const revCompare = (() => {
+    if (!revenue || !selMonth) return null
+    if (isCurrentMonth) return { growth: revenue.thisMonth.growthPercentage, label: revenue.thisMonth.compareLabel }
+    const i = revenue.months.findIndex(m => m.month === selMonth.month)
+    if (i <= 0) return null
+    const prev = revenue.months[i - 1]
+    return { growth: growthOf(selMonth.net, prev.net), label: `vs ${prev.label}` }
+  })()
+  const revenueData = (selMonth?.daily ?? []).map(d => ({ ...d, day: Number(d.date.slice(8)) }))
 
   // A doctor can have multiple sessions today — pick the one that matters now:
   // a live session, else the next session that hasn't finished, else the last one.
@@ -134,7 +197,7 @@ const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void }> = ({ onVie
       raw: d,
       name: d.name,
       avatar: d.profilePicture || doctorProfileImg,
-      specialty: d.specialties[0]?.name ?? '—',
+      specialty: firstSpecialtyName(d.specialties) ?? '—',
       session: sch ? `${to12h(sch.startTime)} – ${to12h(sch.stopTime)}` : '—',
       isLive: sch?.isLive ?? false,
       sessionStatus: sch?.sessionStatus,
@@ -210,7 +273,7 @@ const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void }> = ({ onVie
 
   return (
     <div className="dbp-container">
-      <div className="dbp-stats">
+      <div className={`dbp-stats${stats.length === 3 ? ' dbp-stats--3' : ''}`}>
         {stats.map(s => (
           <div key={s.label} className="dbp-card">
             <div className="dbp-card-header">
@@ -223,7 +286,7 @@ const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void }> = ({ onVie
             <span className="dbp-card-sub">
               {s.badge && (
                 <span className={`dbp-card-badge ${s.negative ? 'negative' : 'positive'}`}>
-                  {s.badge} <img src={s.arrow} alt="" style={{ width: 14, height: 14 }} />
+                  {s.badge} {s.arrow && <img src={s.arrow} alt="" style={{ width: 14, height: 14 }} />}
                 </span>
               )}
               {s.sub}
@@ -236,36 +299,55 @@ const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void }> = ({ onVie
         {/* Left 80% */}
         <div className="dbp-left">
           <div className="dbp-charts-row">
-            {/* Total Revenue - 40% */}
-            <div className="dbp-chart-card dbp-chart-revenue">
+            {/* Total Revenue - 40%. Hidden for roles without payment access */}
+            {revenue && selMonth && (
+            <div className={`dbp-chart-card dbp-chart-revenue${revenueLoading ? ' dbp-rev-loading' : ''}`}>
               <div className="dbp-chart-header">
                 <h3 className="dbp-chart-title">Total Revenue</h3>
-                <select className="dbp-month-select" value={revenueMonth} onChange={e => setRevenueMonth(e.target.value)}>
-                  {months.map(m => <option key={m} value={m}>This Month {m}</option>)}
+                <select className="dbp-month-select" aria-label="Revenue month"
+                  value={revenueMonth || selMonth.month} onChange={e => pickRevenueMonth(e.target.value)}>
+                  {revenue.availableMonths.map((m, i) => (
+                    <option key={m} value={m}>{i === 0 && m === revenue.thisMonth.startDate.slice(0, 7) ? `This month · ${monthName(m)}` : monthName(m)}</option>
+                  ))}
                 </select>
               </div>
-              <div className="dbp-revenue-amount">₹0</div>
-              <div className="dbp-card-sub" style={{ marginBottom: 12 }}>
-                <span className="dbp-card-badge positive">
-                  +2% <img src={upArrowGreen} alt="" style={{ width: 14, height: 14 }} />
-                </span>
-                From this month
+              <div className="dbp-revenue-amount">{formatRupees(selMonth.net)}</div>
+              <div className="dbp-card-sub" style={{ marginBottom: 4 }}>
+                {revCompare && (revCompare.growth != null ? (
+                  <span className={`dbp-card-badge ${revCompare.growth < 0 ? 'negative' : 'positive'}`}>
+                    {pct(revCompare.growth)} <img src={revCompare.growth < 0 ? downArrowRed : upArrowGreen} alt="" style={{ width: 14, height: 14 }} />
+                  </span>
+                ) : selMonth.net > 0 ? <span className="dbp-card-badge positive">New</span> : null)}
+                {revCompare?.label}
               </div>
-              <ResponsiveContainer width="100%" height={200}>
-                <AreaChart data={revenueData}>
+              <div className="dbp-rev-meta">
+                {selMonth.paidCount} paid visit{selMonth.paidCount === 1 ? '' : 's'}
+                {selMonth.refunded > 0 && <> · {formatRupees(selMonth.refunded)} refunded</>}
+              </div>
+              {selMonth.collected === 0 && selMonth.refunded === 0 ? (
+                <div className="dbp-rev-empty">No payments recorded {isCurrentMonth ? 'this month yet' : `in ${selMonth.label}`}.</div>
+              ) : (
+              <ResponsiveContainer width="100%" height={180}>
+                <AreaChart data={revenueData} margin={{ top: 8, right: 4, left: 4, bottom: 0 }}>
                   <defs>
                     <linearGradient id="revenueGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#79B586" stopOpacity={1} />
-                      <stop offset="95%" stopColor="#79B586" stopOpacity={0} />
+                      <stop offset="5%" stopColor="#12B76A" stopOpacity={0.28} />
+                      <stop offset="95%" stopColor="#12B76A" stopOpacity={0} />
                     </linearGradient>
                   </defs>
-                  <XAxis dataKey="month" tick={{ fontSize: 12 }} axisLine={false} tickLine={false} />
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#F0F0F0" />
+                  <XAxis dataKey="day" tick={{ fontSize: 11, fill: '#7E8695' }} axisLine={false} tickLine={false} interval="preserveStartEnd" minTickGap={16} />
                   <YAxis hide />
-                  <Tooltip formatter={(v: number) => `₹${v.toLocaleString()}`} />
-                  <Area type="linear" dataKey="value" stroke="none" fill="url(#revenueGrad)" dot={false} />
+                  <Tooltip content={<RevenueTooltip />} cursor={{ stroke: '#C1C7D0', strokeDasharray: '3 3' }} />
+                  <Area type="monotone" dataKey="net" stroke="#039855" strokeWidth={2} fill="url(#revenueGrad)" dot={false} activeDot={{ r: 4, stroke: '#fff', strokeWidth: 2 }} />
                 </AreaChart>
               </ResponsiveContainer>
+              )}
+              {onOpenAnalytics && (
+                <button type="button" className="dbp-rev-link" onClick={onOpenAnalytics}>View analytics →</button>
+              )}
             </div>
+            )}
 
             {/* Appointment Overview - 60% */}
             <div className="dbp-chart-card dbp-chart-appointments">
@@ -327,10 +409,11 @@ const DashboardPage: FC<{ onViewDoctor?: (d: DoctorDetail) => void }> = ({ onVie
 
         {/* Right 20% */}
         <div className="dbp-right">
-          <h3 className="dbp-chart-title">Today's Appointments</h3>
+          {/* The server sends only tokens still waiting (first 10), not every booking of the day */}
+          <h3 className="dbp-chart-title">Waiting now</h3>
           <div className="dbp-apt-list">
             {(data?.todayAppointments ?? []).length === 0
-              ? <p className="dbp-no-results">No appointments today.</p>
+              ? <p className="dbp-no-results">No patients waiting right now.</p>
               : (data?.todayAppointments ?? []).map(a => (
                 <div key={a.id} className="dbp-apt-item">
                   <img src={userProfileImg} alt={a.patient.name} className="dbp-apt-avatar" />

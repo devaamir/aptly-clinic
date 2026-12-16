@@ -9,10 +9,18 @@ import ScheduleAppointmentModal from '../components/ScheduleAppointmentModal'
 import PrintOpSheetModal from '../components/PrintOpSheetModal'
 import EditPatientModal from '../components/EditPatientModal'
 import PaymentToggle from '../components/PaymentToggle'
+import CancelPaidTokenModal from '../components/CancelPaidTokenModal'
 import { usePaymentPermission } from '../hooks/usePaymentPermission'
-import { PAYMENT_METHODS, formatRupees, isPaid, methodLabel, pickPayment } from '../utils/payment'
+import { useFeatures } from '../context/FeaturesContext'
+import { isPaid, cancelledToast, needsRefundDecision, pickPayment, isFreeFollowUp } from '../utils/payment'
+import FollowUpModal from '../components/FollowUpModal'
+import type { FollowUpSource } from '../components/FollowUpModal'
+import FollowUpTag from '../components/FollowUpTag'
+import MoveTag from '../components/MoveTag'
+import RescheduleModal from '../components/RescheduleModal'
+import { canMoveToken, movedToast } from '../utils/move'
 import { ageFromDob, canEditPatient } from '../utils/patient'
-import type { Patient as ApiPatient, PaymentInfo, PaymentSummary } from '../services/types'
+import type { Patient as ApiPatient, PaymentInfo, PaymentSummary, FollowUpInfo, MoveInfo } from '../services/types'
 import type { OpSheetData } from '../utils/prescriptionPrint'
 import { getDashboard, getDoctorSchedule, searchPatients, subscribeQueue, updateAppointmentStatus, pauseSchedule, cancelSchedulePause, openQueueSession, closeQueueSession } from '../services/api'
 import type { DoctorSchedule, QueueSSEData, DoctorScheduleSession, QueueScreenState, SessionStatus } from '../services/types'
@@ -40,6 +48,7 @@ import './QueueManagement.css'
 import doctorProfileImg from '../assets/images/doctor-profile.png'
 import userProfileImg from '../assets/images/user-profile.png'
 import folderIcon from '../assets/images/folder-icon.png'
+import { firstSpecialtyName } from '../utils/doctor'
 
 const parseMinutes = (time: string): number => {
   const t = time.toLowerCase().replace(/\s/g, '')
@@ -98,6 +107,9 @@ interface Patient {
   creatorRole?: string   // who booked it; only clinic bookings can be edited
   isSilentConsult?: boolean
   payment: PaymentInfo   // cash received or not; never blocks anything
+  followUp?: FollowUpInfo
+  /** Reschedule links; movedTo undefined = the server can't move tokens yet */
+  move?: MoveInfo
 }
 
 interface Session {
@@ -126,7 +138,7 @@ const mapApiDoctor = (d: TodayDoctor, idx: number): Doctor => ({
   id: idx + 1,
   apiId: d.id,
   name: d.name,
-  specialty: d.specialties[0]?.name ?? '',
+  specialty: firstSpecialtyName(d.specialties) ?? '',
   room: `Room ${100 + idx}`,
   avatar: d.profilePicture || doctorProfileImg,
   sessions: [],
@@ -180,7 +192,6 @@ const QueueManagement: FC = () => {
   const [sessionIdx, setSessionIdx] = useState(0)
   const [view, setView] = useState<'list' | 'grid'>('list')
   const [patientsMap, setPatientsMap] = useState<Record<string, Patient[]>>({})
-  const [statsMap, setStatsMap] = useState<Record<string, { completedPatient: number; totalPatient: number }>>({})
   const [reloadKey, setReloadKey] = useState(0)
   const [searchQuery, setSearchQuery] = useState('')
   const [showSearch, setShowSearch] = useState(false)
@@ -341,13 +352,21 @@ const QueueManagement: FC = () => {
   const [sessionStateMap, setSessionStateMap] = useState<Record<string, DoctorScheduleSession | null>>({})
   const [toast, setToast] = useState<string | null>(null)
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null)
+  const [cancelPaidTarget, setCancelPaidTarget] = useState<Patient | null>(null)
+  const [moveTarget, setMoveTarget] = useState<Patient | null>(null)
   const [printData, setPrintData] = useState<OpSheetData | null>(null)
   const [printApptId, setPrintApptId] = useState<string | null>(null)
   // Server totals from the SSE feed; cleared for a session after a local payment change
   // until the next event arrives, so the numbers fall back to counting the token list.
   const [paymentSummaryMap, setPaymentSummaryMap] = useState<Record<string, PaymentSummary | null>>({})
   const { canMark: canMarkPayment, refresh: refreshPaymentPermission } = usePaymentPermission()
+  const { isEnabled } = useFeatures()
+  const paymentsOn = isEnabled('payments')
+  const refundsOn = isEnabled('payments.refunds')
+  const editPatientOn = isEnabled('editPatient')
   const [editingPatient, setEditingPatient] = useState<Patient | null>(null)
+  // Follow-up booked from a done / ongoing token
+  const [followUpFrom, setFollowUpFrom] = useState<(FollowUpSource & { token: string }) | null>(null)
   // Tracks which session keys have received at least one SSE message.
   // Until the first message arrives we don't know the real server state,
   // so we must not default to NOT_STARTED.
@@ -373,6 +392,8 @@ const QueueManagement: FC = () => {
         patientId: a.patient.id,
         creatorRole: a.creatorRole,
         payment: pickPayment(a),
+        followUp: { followUpOf: a.followUpOf ?? null, followUpNote: a.followUpNote ?? null, followUps: a.followUps ?? [] },
+        move: { movedTo: a.movedTo, movedFrom: a.movedFrom, moveNote: a.moveNote },
         avatar: userProfileImg,
         status: (a.tokenStatus === 'done' ? 'done' : a.tokenStatus === 'skipped' ? 'skipped' : a.tokenStatus === 'cancelled' ? 'cancelled' : a.tokenStatus === 'ongoing' ? 'ongoing' : 'pending') as Status,
       }))
@@ -431,10 +452,9 @@ const QueueManagement: FC = () => {
       )
     : patients
   const completedCount = patients.filter(p => p.status === 'done').length
-  const stats = statsMap[sessionKey] ?? {
-    completedPatient: completedCount,
-    totalPatient: patients.length || session?.totalPatient || 0
-  }
+  // Always from the live list (each action updates the list first), so the numbers never go stale or blank.
+  // An empty queue shows 0, not the session's token limit.
+  const stats = { completedPatient: completedCount, totalPatient: patients.length }
 
   // Derive queue screen state. The SSE session field is the live source of
   // truth (it updates right after Start/End/Reopen). Until the first SSE
@@ -460,26 +480,13 @@ const QueueManagement: FC = () => {
   const updatePatients = (updated: Patient[]) =>
     setPatientsMap(prev => ({ ...prev, [sessionKey]: updated }))
 
-  // Same rules as the backend: cancelled tokens that were paid still count as collected,
-  // but cancelled tokens are not counted as unpaid.
-  const paidAmount = (p: Patient) => isPaid(p.payment) ? p.payment.paymentAmount ?? 0 : 0
-  const localByMethod = Object.fromEntries(PAYMENT_METHODS.map(m =>
-    [m, patients.filter(p => p.payment.paymentMethod === m).reduce((sum, p) => sum + paidAmount(p), 0)]
-  )) as Record<typeof PAYMENT_METHODS[number], number>
-  const serverSummary = paymentSummaryMap[sessionKey]
-  const paymentSummary: PaymentSummary = serverSummary
-    ? { ...serverSummary, byMethod: serverSummary.byMethod ?? localByMethod }
-    : {
-        cashCollected: patients.reduce((sum, p) => sum + paidAmount(p), 0),   // all methods
-        paidCount: patients.filter(p => isPaid(p.payment)).length,
-        unpaidCount: patients.filter(p => !isPaid(p.payment) && p.status !== 'cancelled').length,
-        byMethod: localByMethod,
-      }
-  // e.g. "Cash ₹1,200 · UPI ₹600"; only methods that have money
-  const methodSplit = PAYMENT_METHODS
-    .filter(m => (paymentSummary.byMethod?.[m] ?? 0) > 0)
-    .map(m => `${methodLabel(m)} ${formatRupees(paymentSummary.byMethod![m])}`)
-    .join(' · ')
+  const paymentSummary = paymentSummaryMap[sessionKey]
+  // Paid tokens that were cancelled and are neither refunded nor kept
+  const refundsPending = paymentSummary?.refundsPendingCount
+    ?? patients.filter(p => needsRefundDecision(p.status === 'cancelled', p.payment)).length
+  // Ongoing tokens are marked done when the session ends, so count them as consulted
+  const consultedUnpaid = patients.filter(p => (p.status === 'done' || p.status === 'ongoing') && p.payment.paymentStatus === 'unpaid' && !isFreeFollowUp(p.payment)).length
+  const ongoingTokens = patients.filter(p => p.status === 'ongoing')
 
   // Apply the server's record (it may show another desk's paidBy); the SSE event that follows carries the same state
   const applyPayment = (appointmentId: string, payment: PaymentInfo) => {
@@ -495,8 +502,6 @@ const QueueManagement: FC = () => {
     if (status === 403) refreshPaymentPermission()
   }
 
-  const updateStats = (delta: { completedPatient?: number; totalPatient?: number }) =>
-    setStatsMap(prev => ({ ...prev, [sessionKey]: { ...prev[sessionKey], ...delta } }))
   const pausedDuration = pausedMap[sessionKey] ?? null
   const activePauseId = pauseIdMap[sessionKey] ?? null
   const scheduledPause = scheduledMap[sessionKey] ?? null
@@ -521,6 +526,7 @@ const QueueManagement: FC = () => {
   // Edit is offered for pending/skipped tokens. The queue feed may not say who booked the token;
   // when it doesn't, the button still shows and the backend rejects app bookings (403, shown in the form).
   const canEditInQueue = (p: Patient) =>
+    editPatientOn &&
     (p.status === 'pending' || p.status === 'skipped') &&
     (p.creatorRole ? canEditPatient(p.creatorRole, p.status) : true) &&
     !!(p.patientId || p.referenceId)
@@ -548,10 +554,17 @@ const QueueManagement: FC = () => {
 
   const handleCancelToken = async () => {
     if (!selectedPatient || (selectedPatient.status !== 'pending' && selectedPatient.status !== 'skipped')) return
+    // A paid token asks what happens to the money first (unless the clinic doesn't track payments / refunds)
+    if (paymentsOn && refundsOn && isPaid(selectedPatient.payment)) {
+      setCancelPaidTarget(selectedPatient)
+      closeModal()
+      return
+    }
     try {
       const response = await updateAppointmentStatus(selectedPatient.appointmentId, 'cancelled')
       if (response.success) {
-        updatePatients(patients.map(p => p.token === selectedPatient.token ? { ...p, status: 'cancelled' } : p))
+        const cancelReason = response.data?.cancelReason ?? null
+        updatePatients(patients.map(p => p.token === selectedPatient.token ? { ...p, status: 'cancelled', payment: { ...p.payment, cancelReason } } : p))
         closeModal()
       }
     } catch { /* silent */ }
@@ -576,7 +589,6 @@ const QueueManagement: FC = () => {
           if (p.token === patient.token) return { ...p, status: 'ongoing' as Status, isSilentConsult: true }
           return p
         }))
-        if (ongoingPatient) updateStats({ completedPatient: stats.completedPatient + 1 })
       }
     } catch { /* silent */ }
   }
@@ -587,7 +599,6 @@ const QueueManagement: FC = () => {
       const response = await updateAppointmentStatus(patient.appointmentId, 'done')
       if (response.success) {
         updatePatients(patients.map(p => p.token === patient.token ? { ...p, status: 'done', isSilentConsult: false } : p))
-        updateStats({ completedPatient: stats.completedPatient + 1 })
       }
     } catch { /* silent */ }
   }
@@ -640,7 +651,6 @@ const QueueManagement: FC = () => {
         } else {
           updatePatients(patients.map((p, i) => i === ongoingIdx ? { ...p, status: 'done' } : p))
         }
-        updateStats({ completedPatient: stats.completedPatient + 1 })
         setShowNextConfirm(false)
       }
     } catch { /* silent */ } finally {
@@ -670,6 +680,15 @@ const QueueManagement: FC = () => {
     if (!scheduleId) return
     setCloseSessionLoading(true)
     try {
+      // Finish anyone still in consultation so they don't stay "ongoing" after the session ends
+      const ongoing = patients.filter(p => p.status === 'ongoing')
+      if (ongoing.length > 0) {
+        const results = await Promise.all(ongoing.map(p => updateAppointmentStatus(p.appointmentId, 'done')))
+        const doneIds = new Set(ongoing.filter((_, i) => results[i]?.success).map(p => p.appointmentId))
+        if (doneIds.size > 0) {
+          updatePatients(patients.map(p => doneIds.has(p.appointmentId) ? { ...p, status: 'done' as Status, isSilentConsult: false } : p))
+        }
+      }
       await closeQueueSession(scheduleId)
       // SSE will fire and update queueScreenState — no manual state flip needed
       setShowCloseConfirm(false)
@@ -772,10 +791,12 @@ const QueueManagement: FC = () => {
             </button>
           )}
         </div>
+        {isEnabled('booking') && (
         <button className="apt-schedule-btn qm-schedule-btn" onClick={() => setShowSchedule(true)}>
           <img src={addIcon} alt="" style={{ width: 16, height: 16 }} />
           Schedule Appointment
         </button>
+        )}
       </div>
 
       {/* Main White Container */}
@@ -901,9 +922,9 @@ const QueueManagement: FC = () => {
                   </button>
                 )}
 
-                <button className="action-btn" disabled={queueScreenState !== 'OPEN' || !!pausedDuration} onClick={() => setShowPauseModal(true)}><img src={instantPauseIcon} alt="" className="btn-icon" /> Instant Pause</button>
-                <button className="action-btn" disabled={queueScreenState !== 'OPEN' || !!pausedDuration} onClick={() => setShowScheduledModal(true)}><img src={scheduledPauseIcon} alt="" className="btn-icon" /> Scheduled Pause</button>
-                <button className="action-btn" disabled={queueScreenState !== 'OPEN' || !!pausedDuration || !patients.some(p => p.status === 'ongoing')} onClick={handleSkip}><img src={skipIcon} alt="" className="btn-icon" /> Skip</button>
+                {isEnabled('queue.instantPause') && <button className="action-btn" disabled={queueScreenState !== 'OPEN' || !!pausedDuration} onClick={() => setShowPauseModal(true)}><img src={instantPauseIcon} alt="" className="btn-icon" /> Instant Pause</button>}
+                {isEnabled('queue.scheduledPause') && <button className="action-btn" disabled={queueScreenState !== 'OPEN' || !!pausedDuration} onClick={() => setShowScheduledModal(true)}><img src={scheduledPauseIcon} alt="" className="btn-icon" /> Scheduled Pause</button>}
+                {isEnabled('queue.skip') && <button className="action-btn" disabled={queueScreenState !== 'OPEN' || !!pausedDuration || !patients.some(p => p.status === 'ongoing')} onClick={handleSkip}><img src={skipIcon} alt="" className="btn-icon" /> Skip</button>}
                 <button className="action-btn next-token" disabled={queueScreenState !== 'OPEN' || !!pausedDuration || allConsulted || patients.length === 0} onClick={handleNextToken}>
                   {!patients.some(p => p.status === 'ongoing') && patients.some(p => p.status === 'pending') && !patients.some(p => p.status === 'done' || p.status === 'skipped') ? 'Start Now' : 'Next Token'} <img src={rightArrow} alt="" className="btn-icon" />
                 </button>
@@ -925,19 +946,16 @@ const QueueManagement: FC = () => {
                 <span className="stat-label">Completed Patient</span>
                 <span className="stat-value">{stats.completedPatient}</span>
               </div>
-              <div className="stat-item">
+              <div className="stat-item" style={paymentsOn && refundsOn && refundsPending > 0 ? undefined : { borderRight: '0' }}>
                 <span className="stat-label">Average Interval</span>
                 <span className="stat-value">{session.avgInterval}</span>
               </div>
-              <div className="stat-item" title={methodSplit || undefined}>
-                <span className="stat-label">Collected</span>
-                <span className="stat-value">{formatRupees(paymentSummary.cashCollected)}</span>
-                {methodSplit && <span className="stat-sub">{methodSplit}</span>}
-              </div>
-              <div className="stat-item" style={{ borderRight: '0' }}>
-                <span className="stat-label">Unpaid</span>
-                <span className="stat-value">{paymentSummary.unpaidCount}</span>
-              </div>
+              {paymentsOn && refundsOn && refundsPending > 0 && (
+                <div className="stat-item" style={{ borderRight: '0' }} title="Paid tokens that were cancelled. Tap the amber tag on each to refund or keep the payment.">
+                  <span className="stat-label">Refunds to settle</span>
+                  <span className="stat-value stat-value--warn">{refundsPending}</span>
+                </div>
+              )}
             </div>
             </div>
 
@@ -952,14 +970,14 @@ const QueueManagement: FC = () => {
                       <th>PHONE</th>
                       <th>EST. TIME</th>
                       <th>STATUS</th>
-                      <th>PAYMENT</th>
+                      {paymentsOn && <th>PAYMENT</th>}
                       <th></th>
                     </tr>
                   </thead>
                   <tbody>
                     {filteredPatients.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="qm-no-results">
+                        <td colSpan={paymentsOn ? 8 : 7} className="qm-no-results">
                           <div className="qm-empty-state">
                             <img src={folderIcon} alt="No patients" className="qm-empty-icon" />
                             <span className="qm-empty-title">No Records Found</span>
@@ -978,11 +996,14 @@ const QueueManagement: FC = () => {
                           <div className="patient-cell">
                             <img src={p.avatar} alt={p.name} className="patient-avatar" />
                             {p.name}
+                            {p.followUp && isEnabled('followUps') && <FollowUpTag info={p.followUp} />}
+                            {p.move && <MoveTag info={p.move} side="from" />}
                           </div>
                         </td>
                         <td>{p.phone}</td>
                         <td>{getEstimatedTime(patients, idx, session.avgInterval)}</td>
-                        <td><Badge text={p.status} {...statusBadgeProps[p.status]} /></td>
+                        <td>{p.move?.movedTo ? <MoveTag info={p.move} side="to" /> : <Badge text={p.status} {...statusBadgeProps[p.status]} />}</td>
+                        {paymentsOn && (
                         <td>
                           <PaymentToggle
                             appointmentId={p.appointmentId}
@@ -991,8 +1012,11 @@ const QueueManagement: FC = () => {
                             onChange={pay => applyPayment(p.appointmentId, pay)}
                             onError={handlePaymentError}
                             label={`Token ${p.token}`}
+                            cancelled={p.status === 'cancelled'}
+                            patientId={p.patientId}
                           />
                         </td>
+                        )}
                         <td>
                           <div className="row-actions">
                             {p.status === 'skipped' && (
@@ -1001,7 +1025,7 @@ const QueueManagement: FC = () => {
                             {p.status === 'ongoing' && p.isSilentConsult && (
                               <button className="action-btn" style={{ padding: '6px 12px', fontSize: 13 }} onClick={() => handleDone(p)}>Done</button>
                             )}
-                            <button
+                            {isEnabled('printOpSheet') && <button
                               className="qm-icon-btn dots-btn qm-print-btn"
                               title="Print OP sheet"
                               aria-label="Print OP sheet"
@@ -1021,7 +1045,28 @@ const QueueManagement: FC = () => {
                                 <rect x="3" y="9" width="18" height="8" rx="2" />
                                 <path d="M6 14h12v7H6z" />
                               </svg>
-                            </button>
+                            </button>}
+                            {isEnabled('followUps') && (p.status === 'done' || p.status === 'ongoing') && (
+                              <button
+                                className="qm-icon-btn dots-btn qm-print-btn"
+                                title="Book follow-up"
+                                aria-label="Book follow-up"
+                                onClick={() => setFollowUpFrom({
+                                  appointmentId: p.appointmentId,
+                                  token: p.token,
+                                  tokenNumber: p.token,
+                                  appointmentDate: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
+                                  patientName: p.name,
+                                  doctorId: doctor.apiId,
+                                  doctorName: doctor.name,
+                                })}
+                              >
+                                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <rect x="3" y="4" width="18" height="17" rx="2" />
+                                  <path d="M16 2v4M8 2v4M3 10h18M12 13v5M9.5 15.5h5" />
+                                </svg>
+                              </button>
+                            )}
                             {canEditInQueue(p) && (
                               <button
                                 className="qm-icon-btn dots-btn qm-print-btn"
@@ -1048,7 +1093,9 @@ const QueueManagement: FC = () => {
                     <div key={p.token} onClick={() => openModal(p)} className={`grid-token ${p.status === 'ongoing' && !p.isSilentConsult ? 'grid-token-current' : ''} ${p.status === 'done' ? 'grid-token-completed' : ''} ${p.status === 'skipped' ? 'grid-token-skipped' : ''} ${p.status === 'cancelled' ? 'grid-token-cancelled' : ''} ${p.status === 'pending' ? 'grid-token-waiting' : ''}`}>
                       <span className="grid-token-number">{p.token}</span>
                       {p.status !== 'ongoing' && p.status !== 'pending' && (
-                        <Badge text={p.status} {...statusBadgeProps[p.status]} />
+                        p.move?.movedTo
+                          ? <Badge text="moved" bgColor="#F2F4F7" textColor="#475467" dotColor="#98A2B3" />
+                          : <Badge text={p.status} {...statusBadgeProps[p.status]} />
                       )}
                     </div>
                   ))}
@@ -1066,9 +1113,10 @@ const QueueManagement: FC = () => {
           <PrintOpSheetModal
             data={printData}
             onClose={() => { setPrintData(null); setPrintApptId(null) }}
-            payment={printPatient ? {
+            payment={printPatient && paymentsOn ? {
               appointmentId: printPatient.appointmentId,
               label: `Token ${printPatient.token}`,
+              patientId: printPatient.patientId,
               value: printPatient.payment,
               canMark: canMarkPayment,
               onChange: pay => applyPayment(printPatient.appointmentId, pay),
@@ -1097,6 +1145,19 @@ const QueueManagement: FC = () => {
             <p style={{ margin: 0, marginBottom: 24, fontFamily: 'Manrope', fontSize: 14, color: '#636A79' }}>
               Are you sure you want to end today's session? No new patients will be able to join the queue until it is reopened.
             </p>
+            {ongoingTokens.length > 0 && (
+              <p style={{ margin: 0, marginBottom: 16, fontFamily: 'Manrope', fontSize: 14, color: '#1A1D1F' }}>
+                {ongoingTokens.map(p => `Token ${p.token} (${p.name})`).join(', ')} will be marked as done.
+              </p>
+            )}
+            {paymentsOn && (consultedUnpaid > 0 || (refundsOn && refundsPending > 0)) && (
+              <p className="close-session-pay-warn">
+                {[
+                  consultedUnpaid > 0 && `${consultedUnpaid} consulted but unpaid`,
+                  refundsOn && refundsPending > 0 && `${refundsPending} ${refundsPending === 1 ? 'refund' : 'refunds'} to settle`,
+                ].filter(Boolean).join(' · ')}
+              </p>
+            )}
             <div style={{ display: 'flex', gap: 12, justifyContent: 'flex-end' }}>
               <button className="ip-btn ip-cancel" onClick={() => setShowCloseConfirm(false)} disabled={closeSessionLoading}>Cancel</button>
               <button className="ip-btn ip-submit close-session-confirm-btn" onClick={handleCloseSession} disabled={closeSessionLoading}>
@@ -1192,12 +1253,88 @@ const QueueManagement: FC = () => {
         />
       )}
 
+      {followUpFrom && (
+        <FollowUpModal
+          source={followUpFrom}
+          onClose={() => setFollowUpFrom(null)}
+          onCreated={created => {
+            const src = followUpFrom
+            const link = {
+              id: created.id, tokenNumber: created.tokenNumber, appointmentDate: created.appointmentDate,
+              tokenStatus: created.tokenStatus, doctor: { id: created.doctor.id, name: created.doctor.name },
+            }
+            // Show "Next: 11 Dec · T03" on the source row until the next SSE update
+            setPatientsMap(prev => ({
+              ...prev,
+              [sessionKey]: (prev[sessionKey] ?? []).map(p => p.appointmentId === src.appointmentId
+                ? { ...p, followUp: { ...p.followUp, followUps: [link, ...(p.followUp?.followUps ?? [])] } } : p),
+            }))
+            const day = new Date(`${created.appointmentDate}T00:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short' })
+            setToast(`Follow-up booked: Token ${String(created.tokenNumber).padStart(2, '0')}, ${day} · ${created.doctor.name}${created.followUpFee === 0 ? ' (free)' : ''}`)
+            setFollowUpFrom(null)
+          }}
+        />
+      )}
+
       {selectedPatient && (
         <PatientModal
           patient={selectedPatient}
           onClose={closeModal}
           onCall={() => { window.location.href = `tel:${selectedPatient.phone}`; closeModal() }}
           onCancel={handleCancelToken}
+          onMove={isEnabled('appointments.reschedule') && canMoveToken(selectedPatient.move ?? {}, selectedPatient.status) ? () => { setMoveTarget(selectedPatient); closeModal() } : undefined}
+        />
+      )}
+
+      {moveTarget && (
+        <RescheduleModal
+          source={{
+            appointmentId: moveTarget.appointmentId,
+            tokenNumber: moveTarget.token,
+            appointmentDate: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
+            scheduleId: session?.scheduleId,
+            patientName: moveTarget.name,
+            doctorId: doctor.apiId,
+            doctorName: doctor.name,
+            payment: paymentsOn ? moveTarget.payment : undefined,
+          }}
+          onClose={() => setMoveTarget(null)}
+          onMoved={res => {
+            const id = moveTarget.appointmentId
+            const a = res.appointment
+            const movedTo = { appointmentId: a.id, tokenNumber: a.tokenNumber, appointmentDate: a.appointmentDate, doctor: { id: a.doctor.id, name: a.doctor.name } }
+            // Until the next SSE update: the row shows "Moved → Token 05, 15 Dec"
+            setPatientsMap(prev => ({
+              ...prev,
+              [sessionKey]: (prev[sessionKey] ?? []).map(p => p.appointmentId === id
+                ? { ...p, status: 'cancelled', move: { ...p.move, movedTo }, payment: { ...p.payment, cancelReason: res.from.cancelReason, refundPending: false } } : p),
+            }))
+            setPaymentSummaryMap(prev => ({ ...prev, [sessionKey]: null }))
+            setToast(movedToast(res))
+            setMoveTarget(null)
+          }}
+          onStale={msg => { setMoveTarget(null); setToast(msg); reloadQueue() }}
+        />
+      )}
+
+      {cancelPaidTarget && (
+        <CancelPaidTokenModal
+          appointmentId={cancelPaidTarget.appointmentId}
+          payment={cancelPaidTarget.payment}
+          label={`Token ${cancelPaidTarget.token}`}
+          canMark={canMarkPayment}
+          onClose={() => setCancelPaidTarget(null)}
+          onCancelled={res => {
+            const id = cancelPaidTarget.appointmentId
+            const payment = { ...pickPayment(res.payment ?? cancelPaidTarget.payment), cancelReason: res.cancelReason ?? null }
+            setPatientsMap(prev => ({
+              ...prev,
+              [sessionKey]: (prev[sessionKey] ?? []).map(p => p.appointmentId === id ? { ...p, status: 'cancelled', payment } : p),
+            }))
+            setPaymentSummaryMap(prev => ({ ...prev, [sessionKey]: null }))
+            setToast(cancelledToast(`Token ${cancelPaidTarget.token}`, payment))
+            setCancelPaidTarget(null)
+          }}
         />
       )}
 

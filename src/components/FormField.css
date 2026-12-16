@@ -128,3 +128,14 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   font-family: 'Manrope', sans-serif;
   margin-top: 2px;
 }
+
+.form-field-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #667085;
+  font-family: 'Manrope', sans-serif;
+  margin-top: 2px;
+}

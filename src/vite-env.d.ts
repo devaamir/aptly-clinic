@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+/// <reference types="vite-plugin-pwa/client" />
 
 declare module '*.png' {
   const src: string
@@ -9,3 +10,5 @@ declare module '*.svg' {
   const src: string
   export default src
 }
+
+declare const __BUILD_ID__: string

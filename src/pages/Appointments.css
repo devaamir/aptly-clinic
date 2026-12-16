@@ -1442,3 +1442,6 @@
   color: #636a79;
   font-family: "Manrope", sans-serif;
 }
+
+/* Payment section in the detail panel (layout inside is PaymentToggle's) */
+.apt-payment-section { padding: 4px 16px 16px; }

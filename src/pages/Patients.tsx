@@ -4,7 +4,9 @@ import PageHeader from '../components/PageHeader'
 import InputBox from '../components/InputBox'
 import Badge from '../components/Badge'
 import SlidePanel from '../components/SlidePanel'
-import { appointments, statusProps as aptStatusProps, bookingProps } from '../data/appointments'
+import PatientHistory from '../components/PatientHistory'
+import { useFeatures } from '../context/FeaturesContext'
+import ScheduleAppointmentModal from '../components/ScheduleAppointmentModal'
 import { getPatients } from '../services/api'
 import type { Patient as ApiPatient } from '../services/types'
 import { useAppContext } from '../context/AppContext'
@@ -22,6 +24,9 @@ import './Patients.css'
 
 interface Patient {
   id: string
+  /** UUID, for API calls (id is the short reference shown on screen) */
+  uuid: string
+  api: ApiPatient
   name: string
   avatar: string
   phone: string
@@ -40,6 +45,8 @@ const statusProps: Record<Patient['status'], { bgColor: string; textColor: strin
 
 const mapPatient = (p: ApiPatient): Patient => ({
   id: p.referenceId,
+  uuid: p.id,
+  api: p,
   name: p.name,
   avatar: userProfileImg,
   phone: p.phoneNumber,
@@ -47,7 +54,10 @@ const mapPatient = (p: ApiPatient): Patient => ({
   dob: formatDob(p.dateOfBirth),
   age: ageFromDob(p.dateOfBirth),
   rawDob: p.dateOfBirth ?? null,
-  lastVisit: new Date(p.updatedAt).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
+  // Latest completed visit; null when they've never been seen
+  lastVisit: p.lastVisitDate
+    ? new Date(`${p.lastVisitDate}T00:00:00+05:30`).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric', timeZone: 'Asia/Kolkata' })
+    : '—',
   status: p.deletedAt ? 'Inactive' : 'Active',
 })
 
@@ -56,6 +66,10 @@ const Patients: FC = () => {
   const [patients, setPatients] = useState<Patient[]>([])
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null)
+  const [scheduleFor, setScheduleFor] = useState<Patient | null>(null)
+  const [historyKey, setHistoryKey] = useState(0)
+  const { isEnabled } = useFeatures()
+  const bookingOn = isEnabled('booking')
 
   const [loading, setLoading] = useState(true)
 
@@ -199,47 +213,30 @@ const Patients: FC = () => {
             </div>
           </div>
 
-          <h3 className="apt-section-title">Appointments</h3>
-          {(() => {
-            const patientApts = appointments.filter(a => a.patient === selectedPatient.name)
-            if (patientApts.length === 0) return <p className="pat-no-results">No appointments found.</p>
-            return patientApts.map(a => (
-              <div key={a.id} className="apt-detail-card" style={{ marginBottom: 12 }}>
-                <div className="apt-detail-card-row">
-                  <Badge text={a.status} {...aptStatusProps[a.status]} />
-                </div>
-                <div className="apt-detail-card-divider" />
-                <div className="apt-detail-card-row apt-detail-doctor-row">
-                  <div className="apt-detail-doctor-left">
-                    <img src={a.doctorAvatar} alt={a.doctor} className="apt-detail-doc-avatar" />
-                    <span className="apt-detail-doc-name">{a.doctor}</span>
-                  </div>
-                  <div className="apt-detail-card-vdivider" />
-                  <span className="apt-detail-doc-specialty">{a.specialty}</span>
-                </div>
-                <div className="apt-booking-list" style={{ margin: '0 16px 12px' }}>
-                  {[
-                    { label: 'Appointment ID', value: a.id },
-                    { label: 'Date', value: a.date },
-                    { label: 'Session', value: a.session },
-                    { label: 'Token', value: a.token },
-                    { label: 'Booking Method', value: a.bookingMethod },
-                  ].map((item, i, arr) => (
-                    <div key={item.label}>
-                      <div className="apt-booking-item">
-                        <span className="apt-booking-label">{item.label}</span>
-                        {item.label === 'Booking Method'
-                          ? <Badge text={a.bookingMethod} {...bookingProps[a.bookingMethod]} showDot={false} />
-                          : <span className="apt-booking-value">{item.value}</span>}
-                      </div>
-                      {i < arr.length - 1 && <div className="apt-detail-card-divider" />}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))
-          })()}
+          {isEnabled('patients.history') ? (
+            <PatientHistory
+              key={selectedPatient.uuid}
+              patientId={selectedPatient.uuid}
+              patientName={selectedPatient.name}
+              reloadKey={historyKey}
+              onSchedule={bookingOn ? () => setScheduleFor(selectedPatient) : undefined}
+            />
+          ) : bookingOn && (
+            <div style={{ padding: '16px 0 0' }}>
+              <button className="ip-btn ip-submit" style={{ width: '100%' }} onClick={() => setScheduleFor(selectedPatient)}>
+                Schedule Appointment
+              </button>
+            </div>
+          )}
         </SlidePanel>
+      )}
+
+      {scheduleFor && (
+        <ScheduleAppointmentModal
+          initialPatient={scheduleFor.api}
+          onClose={() => setScheduleFor(null)}
+          onCreated={() => { setHistoryKey(k => k + 1); fetchPatients() }}
+        />
       )}
     </div>
   )

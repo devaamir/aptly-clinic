@@ -1015,3 +1015,16 @@
   color: #912018;
   font-size: 12px;
 }
+
+/* Payment follow-ups */
+.stat-value--warn { color: #B54708; }
+.close-session-pay-warn {
+  margin: -12px 0 24px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #FFFAEB;
+  color: #B54708;
+  font-family: 'Manrope', sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+}

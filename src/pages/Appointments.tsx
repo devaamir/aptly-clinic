@@ -6,17 +6,26 @@ import Badge from '../components/Badge'
 import SlidePanel from '../components/SlidePanel'
 import Modal from '../components/Modal'
 import ScheduleAppointmentModal from '../components/ScheduleAppointmentModal'
+import UnconfirmedActions from '../components/UnconfirmedActions'
 import EditPatientModal from '../components/EditPatientModal'
 import Toast from '../components/Toast'
 import PaymentToggle from '../components/PaymentToggle'
+import CancelPaidTokenModal from '../components/CancelPaidTokenModal'
+import FollowUpModal from '../components/FollowUpModal'
+import FollowUpTag from '../components/FollowUpTag'
+import MoveTag from '../components/MoveTag'
+import RescheduleModal from '../components/RescheduleModal'
+import { canMoveToken, moveLinkFull, moveLinkLabel, movedToast } from '../utils/move'
 import { usePaymentPermission } from '../hooks/usePaymentPermission'
-import { pickPayment } from '../utils/payment'
-import type { PaymentInfo, PaymentStatus } from '../services/types'
+import { useFeatures } from '../context/FeaturesContext'
+import { cancelReasonLabel, cancelledToast, isPaid, needsRefundDecision, openCredit, pickPayment } from '../utils/payment'
+import type { PaymentInfo, PaymentStatus, UnconfirmedBooking, UnconfirmedStatus } from '../services/types'
+import { CALL_RESULT_LABELS, CANCEL_REASON_LABELS, parseUnconfirmedError, timeAgo } from '../utils/unconfirmed'
 import { ageFromDob, ageShortFromDob, ageTextFromDob, canEditPatient, formatDob, formatGender } from '../utils/patient'
 import { bookingProps, statusProps } from '../data/appointments'
 import type { Appointment, AptStatus, BookingMethod } from '../data/appointments'
 import { useAppContext } from '../context/AppContext'
-import { getAppointments, updateAppointmentStatus } from '../services/api'
+import { getAppointments, updateAppointmentStatus, confirmUnconfirmedBooking } from '../services/api'
 import type { Appointment as ApiAppointment, Patient as ApiPatient } from '../services/api'
 import searchIcon from '../assets/icons/search-icon.svg'
 import sortIcon from '../assets/icons/sort-icon.svg'
@@ -27,6 +36,7 @@ import './Appointments.css'
 import doctorProfileImg from '../assets/images/doctor-profile.png'
 import userProfileImg from '../assets/images/user-profile.png'
 import folderIcon from '../assets/images/folder-icon.png'
+import { firstSpecialtyName } from '../utils/doctor'
 
 const SEARCH_DELAY_MS = 300
 
@@ -47,7 +57,48 @@ const to12h = (t: string) => {
   return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${ampm}`
 }
 
-const mapApiAppointment = (a: ApiAppointment): Appointment => ({
+/** The row's unconfirmed booking, in the shape the action components use */
+const unconfFromRow = (a: ApiAppointment): UnconfirmedBooking | undefined => {
+  const u = a.unconfirmed
+  if (a.kind !== 'unconfirmed' || !u) return undefined
+  return {
+    id: a.id, status: u.status, appointmentDate: a.appointmentDate, note: u.note,
+    callAttempts: u.callAttempts ?? 0, lastCallResult: u.lastCallResult, lastCalledAt: u.lastCalledAt,
+    patient: { id: a.patient?.id, name: a.patient?.name ?? '', phoneNumber: a.patient?.phoneNumber ?? '', gender: a.patient?.gender ?? null, dateOfBirth: a.patient?.dateOfBirth ?? null },
+    // Doctor logins get no doctor object; the page fills in the logged-in doctor
+    doctor: a.doctor ? { id: a.doctor.id, name: a.doctor.name } : { id: '', name: '' },
+    schedule: { id: a.schedule?.id, startTime: a.schedule?.startTime ?? '00:00', stopTime: a.schedule?.stopTime ?? '00:00' },
+    appointment: u.appointment ? { ...u.appointment, tokenStatus: '' } : null,
+    creator: a.creator ? { id: a.creator.id, name: a.creator.name } : null,
+    createdRole: a.creatorRole, createdAt: a.createdAt,
+    confirmedAt: u.confirmedAt, cancelledAt: a.cancelledAt ?? null, cancelReason: u.cancelReason, cancelNote: u.cancelNote,
+    expiredAt: u.expiredAt, sessionUnavailable: !!u.sessionUnavailable, reason: u.reason,
+  }
+}
+
+const UNCONF_STATUS: Record<UnconfirmedStatus, AptStatus> = {
+  open: 'Not confirmed', confirmed: 'Confirmed', cancelled: 'Cancelled', expired: "Didn't confirm",
+}
+
+const mapApiAppointment = (a: ApiAppointment): Appointment => {
+  const unconf = unconfFromRow(a)
+  const base = mapTokenRow(a)
+  if (!unconf) return base
+  return {
+    ...base,
+    id: '—',
+    token: '—',
+    kind: 'unconfirmed',
+    unconf,
+    freeTokens: a.unconfirmed?.freeTokens ?? null,
+    status: UNCONF_STATUS[unconf.status] ?? 'Not confirmed',
+    tokenStatus: 'unconfirmed',
+    payment: undefined,
+    followUp: undefined,
+  }
+}
+
+const mapTokenRow = (a: ApiAppointment): Appointment => ({
   id: a.referenceId,
   uuid: a.id,
   patient: a.patient?.name ?? '',
@@ -68,18 +119,51 @@ const mapApiAppointment = (a: ApiAppointment): Appointment => ({
   token: String(a.tokenNumber).padStart(2, '0'),
   doctor: a.doctor?.name ?? '',
   doctorAvatar: a.doctor?.profilePicture || doctorProfileImg,
-  specialty: a.doctor?.specialties?.[0]?.name ?? '',
+  specialty: firstSpecialtyName(a.doctor?.specialties) ?? '',
   bookingMethod: a.creatorRole === 'patient' ? 'Online' : 'Offline' as BookingMethod,
   bookedDate: new Date(a.createdAt).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
-  status: (a.tokenStatus === 'cancelled' ? 'Cancelled' : 'Confirmed') as AptStatus,
+  status: (a.tokenStatus === 'cancelled' ? (a.movedTo ? 'Moved' : 'Cancelled') : 'Confirmed') as AptStatus,
+  cancelledBy: a.tokenStatus === 'cancelled' ? cancellerLabel(a) : undefined,
+  cancelledOn: a.cancelledAt
+    ? new Date(a.cancelledAt).toLocaleString('en-US', { month: 'short', day: '2-digit', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+    : undefined,
   payment: pickPayment(a),
+  doctorId: a.doctor?.id,
+  followUp: { followUpOf: a.followUpOf ?? null, followUpNote: a.followUpNote ?? null, followUps: a.followUps ?? [] },
+  // Keep undefined as is: it means the server can't move tokens yet
+  move: { movedTo: a.movedTo, movedFrom: a.movedFrom, moveNote: a.moveNote },
+  scheduleId: a.schedule?.id,
+  kind: 'token',
 })
 
+const shortDay = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short' })
+
+const ROLE_LABEL: Record<string, string> = {
+  'staff-member': 'Staff', 'medical-center-manager': 'Manager', doctor: 'Doctor', patient: 'Patient',
+}
+/** "JK Mail (Staff)", or "Patient (app)" when the patient cancelled themselves */
+const cancellerLabel = (a: ApiAppointment): string | undefined => {
+  if (a.cancellerRole === 'patient') return 'Patient (app)'
+  const role = ROLE_LABEL[a.cancellerRole] ?? ''
+  if (a.canceller?.name) return role ? `${a.canceller.name} (${role})` : a.canceller.name
+  return role || undefined
+}
+
 type Filter = 'Today' | 'Tomorrow' | 'This Week' | 'Date' | 'Date Range'
+/** A payment status, 'refundPending' (paid + cancelled, not refunded or kept), or 'openCredit' (carried, not used up) */
+type PaymentFilter = PaymentStatus | 'refundPending' | 'openCredit' | null
+const PAYMENT_FILTERS: [PaymentFilter, string][] = [
+  [null, 'All payments'], ['unpaid', 'Unpaid'], ['paid', 'Paid'], ['refunded', 'Refunded'], ['refundPending', 'To refund'], ['openCredit', 'Open credit'],
+]
 
 const Appointments: FC = () => {
   const [searchQuery, setSearchQuery] = useState('')
-  const { activeContext } = useAppContext()
+  const { activeContext, user } = useAppContext()
+  // Cancelled here and now: the server would say the same after a reload
+  const cancelledByMe = () => {
+    const role = ROLE_LABEL[activeContext?.role ?? ''] ?? ''
+    return user?.name ? (role ? `${user.name} (${role})` : user.name) : undefined
+  }
 
   const [appointments, setAppointments] = useState<Appointment[]>([])
   const [loading, setLoading] = useState(true)
@@ -93,14 +177,40 @@ const Appointments: FC = () => {
   const [showSchedule, setShowSchedule] = useState(false)
   const [editing, setEditing] = useState<Appointment | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  const [followUpFor, setFollowUpFor] = useState<Appointment | null>(null)
+  const [moveFor, setMoveFor] = useState<Appointment | null>(null)
   // Filtered on the server, so the pagination counts match
-  const [paymentFilter, setPaymentFilter] = useState<PaymentStatus | null>(null)
+  const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>(null)
   const { canMark: canMarkPayment, refresh: refreshPaymentPermission } = usePaymentPermission()
+  const { isEnabled } = useFeatures()
+  const paymentsOn = isEnabled('payments')
+  const refundsOn = isEnabled('payments.refunds')
+  const followUpsOn = isEnabled('followUps')
+  // Unconfirmed bookings ("I'll call on the day") come in the same list when the clinic has them on
+  const { refresh: refreshFeatures } = useFeatures()
+  const { activeDoctor } = useAppContext()
+  const unconfirmedOn = isEnabled('booking.unconfirmed')
+  const [listType, setListType] = useState<'all' | 'unconfirmed'>('all')
+  const [unconfStatus, setUnconfStatus] = useState<UnconfirmedStatus[]>(['open'])
+  const [unconfCount, setUnconfCount] = useState(0)
+  const [confirmingId, setConfirmingId] = useState<string | null>(null)
+  const showingUnconf = unconfirmedOn && listType === 'unconfirmed'
+  useEffect(() => { if (!unconfirmedOn && listType !== 'all') { setListType('all'); setPage(1) } }, [unconfirmedOn]) // eslint-disable-line react-hooks/exhaustive-deps
+  const paymentFilters = PAYMENT_FILTERS.filter(([k]) =>
+    !((k === 'refunded' || k === 'refundPending') && !refundsOn) && !(k === 'openCredit' && !isEnabled('payments.credits')))
+  // A payment filter that the clinic no longer has: go back to all
+  useEffect(() => {
+    if (paymentFilter && (!paymentsOn || !paymentFilters.some(([k]) => k === paymentFilter))) { setPaymentFilter(null); setPage(1) }
+  }, [paymentsOn, paymentFilters.length]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // This list has no live updates, so apply the PATCH response here. With a payment filter on,
   // a row that no longer matches it leaves the list and the total goes down.
   const applyPayment = (uuid: string, payment: PaymentInfo) => {
-    const leavesFilter = !!paymentFilter && payment.paymentStatus !== paymentFilter
+    const leavesFilter = paymentFilter === 'refundPending'
+      ? !needsRefundDecision(true, payment)
+      : paymentFilter === 'openCredit'
+        ? openCredit(payment) <= 0
+        : !!paymentFilter && payment.paymentStatus !== paymentFilter
     if (leavesFilter) {
       setAppointments(prev => prev.filter(a => a.uuid !== uuid))
       setPagination(prev => prev ? { ...prev, totalItems: Math.max(0, prev.totalItems - 1) } : prev)
@@ -108,6 +218,10 @@ const Appointments: FC = () => {
       setAppointments(prev => prev.map(a => a.uuid === uuid ? { ...a, payment } : a))
     }
     setSelected(prev => prev?.uuid === uuid ? { ...prev, payment } : prev)
+    // A carried credit changes other rows too (the source token, the patient's other tokens): reload
+    const before = appointments.find(a => a.uuid === uuid)?.payment
+    const touchesCredit = (x?: PaymentInfo) => !!x?.creditFrom || x?.paymentKeepType === 'carry'
+    if (touchesCredit(payment) || touchesCredit(before)) fetchAppointments(page)
   }
 
   const handlePaymentError = (message: string, status?: number) => {
@@ -157,23 +271,30 @@ const Appointments: FC = () => {
   const fetchAppointments = (p = page) => {
     const seq = ++fetchSeq.current
     setLoading(true)
-    getAppointments(p, 20, { paymentStatus: paymentFilter ?? undefined, search: search || undefined, ...(dateRange ?? {}) }).then(res => {
+    getAppointments(p, 20, {
+      paymentStatus: paymentFilter && paymentFilter !== 'refundPending' && paymentFilter !== 'openCredit' ? paymentFilter : undefined,
+      refundPending: paymentFilter === 'refundPending' || undefined,
+      openCredit: paymentFilter === 'openCredit' || undefined, search: search || undefined, ...(dateRange ?? {}),
+      ...(unconfirmedOn ? { type: listType, ...(listType === 'unconfirmed' ? { unconfirmedStatus: unconfStatus } : {}) } : {}) }).then(res => {
       if (seq !== fetchSeq.current) return
-      console.log('getAppointments res', res)
       if (res.success) {
         setAppointments(res.data.map(mapApiAppointment))
+        setUnconfCount(res.counts?.unconfirmedOpen ?? 0)
         setPagination(res.pagination ? {
           totalPages: res.pagination.totalPages,
           totalItems: res.pagination.totalItems,
           hasNextPage: res.pagination.hasNextPage,
         } : null)
       }
-    }).catch(e => console.log('getAppointments error', e)).finally(() => { if (seq === fetchSeq.current) setLoading(false) })
+    }).catch(e => {
+      // The switch was turned off since the features were loaded
+      if (seq === fetchSeq.current && parseUnconfirmedError(e).code === 'FEATURE_DISABLED') { refreshFeatures(); setListType('all') }
+    }).finally(() => { if (seq === fetchSeq.current) setLoading(false) })
   }
 
   useEffect(() => {
     fetchAppointments(page)
-  }, [activeContext?.medicalCenter.id, page, paymentFilter, rangeKey, search]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeContext?.medicalCenter.id, page, paymentFilter, rangeKey, search, unconfirmedOn, listType, unconfStatus.join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // A new date range or search starts again from page 1
   const firstQuery = useRef(true)
@@ -186,6 +307,28 @@ const Appointments: FC = () => {
   const filterRangeStartRef = useRef<HTMLInputElement>(null)
   const filterRangeEndRef = useRef<HTMLInputElement>(null)
 
+  // Confirm an unconfirmed booking straight from its row: gives the next token
+  const confirmRow = async (a: Appointment) => {
+    if (!a.uuid || confirmingId) return
+    setConfirmingId(a.uuid)
+    try {
+      const res = await confirmUnconfirmedBooking(a.uuid)
+      if (res.success) {
+        setToast(`Token ${String(res.data.appointment.tokenNumber).padStart(2, '0')} given to ${a.patient}`)
+        fetchAppointments(page)
+      }
+    } catch (err) {
+      const e = parseUnconfirmedError(err)
+      if (e.code === 'FEATURE_DISABLED') refreshFeatures()
+      setToast(e.code === 'ALREADY_CONFIRMED' && e.appointment ? `Already confirmed: token ${e.appointment.tokenNumber}` : e.message)
+      fetchAppointments(page)
+    } finally { setConfirmingId(null) }
+  }
+  // The selected row's booking, with the logged-in doctor filled in for doctor logins
+  const selectedUnconf: UnconfirmedBooking | undefined = selected?.unconf
+    ? { ...selected.unconf, doctor: selected.unconf.doctor.id ? selected.unconf.doctor : { id: activeDoctor?.id ?? '', name: activeDoctor?.name ?? '' } }
+    : undefined
+
   const [cancelLoading, setCancelLoading] = useState(false)
   const [showCancelConfirm, setShowCancelConfirm] = useState(false)
 
@@ -195,23 +338,28 @@ const Appointments: FC = () => {
     try {
       const res = await updateAppointmentStatus(selected.uuid, 'cancelled')
       if (res.success) {
-        setAppointments(prev => prev.map(a => a.uuid === selected.uuid ? { ...a, status: 'Cancelled' as const, tokenStatus: 'cancelled' } : a))
-        setSelected(prev => prev ? { ...prev, status: 'Cancelled' as const, tokenStatus: 'cancelled' } : prev)
+        const payment = { ...pickPayment(res.data?.payment ?? selected.payment), cancelReason: res.data?.cancelReason ?? null }
+        const cancelled = { status: 'Cancelled' as const, tokenStatus: 'cancelled', payment, cancelledBy: cancelledByMe() }
+        setAppointments(prev => prev.map(a => a.uuid === selected.uuid ? { ...a, ...cancelled } : a))
+        setSelected(prev => prev ? { ...prev, ...cancelled } : prev)
       }
     } catch { /* silent */ } finally { setCancelLoading(false) }
   }
 
 
+  // A paid token asks what happens to the money first (unless the clinic doesn't track payments / refunds)
+  const paidCancelFlow = paymentsOn && refundsOn && !!selected?.uuid && isPaid(selected.payment)
+
   return (
     <div className="apt-container">
       <PageHeader
         title="Appointments"
-        actions={
+        actions={isEnabled('booking') ? (
           <button className="apt-schedule-btn" onClick={() => setShowSchedule(true)}>
             <img src={addIcon} alt="" style={{ width: 16, height: 16 }} />
             Schedule Appointment
           </button>
-        }
+        ) : undefined}
       />
 
       {/* Toolbar */}
@@ -253,8 +401,31 @@ const Appointments: FC = () => {
             </div>
             {/* Payment filter + refresh sit together on the right */}
             <div className="apt-filters-right">
-            <div className="apt-filter-group" role="group" aria-label="Payment">
-              {([[null, 'All payments'], ['unpaid', 'Unpaid'], ['paid', 'Paid']] as [PaymentStatus | null, string][]).map(([k, label]) => (
+            {unconfirmedOn && <div className="apt-filter-group" role="group" aria-label="Booking type">
+              {([['all', 'All bookings'], ['unconfirmed', 'Unconfirmed']] as const).map(([k, label]) => (
+                <button
+                  key={k}
+                  className={`apt-filter-btn ${listType === k ? 'active' : ''}`}
+                  aria-pressed={listType === k}
+                  title={k === 'unconfirmed' ? "Patients who'll call on the day. No token yet" : undefined}
+                  onClick={() => { if (listType !== k) { setListType(k); setPaymentFilter(null); setPage(1) } }}
+                >
+                  {label}
+                  {k === 'unconfirmed' && unconfCount > 0 && <span className="apt-filter-count">{unconfCount}</span>}
+                </button>
+              ))}
+            </div>}
+            {showingUnconf && <div className="apt-filter-group" role="group" aria-label="Unconfirmed status">
+              {([[['open'], 'Waiting'], [['confirmed'], 'Confirmed'], [['cancelled'], 'Cancelled'], [['expired'], "Didn't confirm"], [['open', 'confirmed', 'cancelled', 'expired'], 'All']] as [UnconfirmedStatus[], string][]).map(([st, label]) => {
+                const on = st.join(',') === unconfStatus.join(',')
+                return (
+                  <button key={label} className={`apt-filter-btn ${on ? 'active' : ''}`} aria-pressed={on}
+                    onClick={() => { if (!on) { setUnconfStatus(st); setPage(1) } }}>{label}</button>
+                )
+              })}
+            </div>}
+            {paymentsOn && !showingUnconf && <div className="apt-filter-group" role="group" aria-label="Payment">
+              {paymentFilters.map(([k, label]) => (
                 <button
                   key={label}
                   className={`apt-filter-btn ${paymentFilter === k ? 'active' : ''}`}
@@ -264,7 +435,7 @@ const Appointments: FC = () => {
                   {label}
                 </button>
               ))}
-            </div>
+            </div>}
             <div className="apt-icon-group">
               {/* <button className="apt-icon-btn"><img src={sortIcon} alt="sort" /></button> */}
               <button className="apt-icon-btn" onClick={() => { setPage(1); fetchAppointments(1) }}><img src={reloadIcon} alt="reload" /></button>
@@ -293,14 +464,14 @@ const Appointments: FC = () => {
                 <th className='apt-label'>DOCTOR</th>
                 <th className='apt-label'>BOOKING METHOD</th>
                 <th className='apt-label'>STATUS</th>
-                <th className='apt-label'>PAYMENT</th>
+                {paymentsOn && <th className='apt-label'>PAYMENT</th>}
                 <th className='apt-label'></th>
               </tr>
             </thead>
             <tbody>
               {appointments.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="apt-no-results">
+                  <td colSpan={paymentsOn ? 11 : 10} className="apt-no-results">
                     <div className="apt-empty-state">
                       <img src={folderIcon} alt="No appointments" className="apt-empty-icon" />
                       <span className="apt-empty-title">No Records Found</span>
@@ -308,14 +479,68 @@ const Appointments: FC = () => {
                     </div>
                   </td>
                 </tr>
-              ) : appointments.map(a => (
-                <tr key={a.id}>
-                  <td className="apt-id">{a.id}</td>
+              ) : appointments.map(a => a.kind === 'unconfirmed' && a.unconf ? (
+                <tr key={`u-${a.uuid}`} className="apt-row-unconf">
+                  <td className="apt-id">—</td>
                   <td>
                     <div className="apt-patient-cell">
                       <img src={a.avatar} alt={a.patient} className="patient-avatar" />
                       <div>
                         <div className="apt-patient-name">{a.patient}</div>
+                        <div className="apt-patient-phone">{a.phone}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td className='apt-age'>{ageShortFromDob(a.rawDob)}</td>
+                  <td className='apt-date'>{a.date}</td>
+                  <td className='apt-session'>{a.session}</td>
+                  <td>
+                    <span className="apt-token apt-token--none" title="No token yet">
+                      {a.unconf.status === 'confirmed' && a.unconf.appointment ? String(a.unconf.appointment.tokenNumber).padStart(2, '0') : '—'}
+                    </span>
+                  </td>
+                  <td>
+                    <div className="apt-patient-cell">
+                      <img src={a.doctorAvatar} alt={a.doctor} className="patient-avatar" />
+                      <div>
+                        <div className="apt-patient-name">{a.doctor}</div>
+                        <div className="apt-patient-phone">{a.specialty}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td><Badge text={a.bookingMethod} {...bookingProps[a.bookingMethod]} showDot={false} /></td>
+                  <td>
+                    <Badge text={a.status} {...statusProps[a.status]} />
+                    {a.unconf.status === 'open' && (a.unconf.sessionUnavailable
+                      ? <span className="apt-unconf-sub apt-unconf-sub--warn">{a.unconf.reason === 'leave' ? 'Doctor on leave' : 'Session removed'}</span>
+                      : a.unconf.callAttempts > 0
+                        ? <span className="apt-unconf-sub">Called {a.unconf.callAttempts}×{a.unconf.lastCallResult ? `: ${CALL_RESULT_LABELS[a.unconf.lastCallResult]}` : ''}</span>
+                        : a.unconf.note ? <span className="apt-unconf-sub" title={a.unconf.note}>{a.unconf.note.length > 24 ? `${a.unconf.note.slice(0, 24)}…` : a.unconf.note}</span> : null)}
+                    {a.unconf.status === 'confirmed' && a.unconf.appointment && <span className="apt-unconf-sub">Token {String(a.unconf.appointment.tokenNumber).padStart(2, '0')} given</span>}
+                  </td>
+                  {paymentsOn && <td />}
+                  <td>
+                    <div className="apt-unconf-actions">
+                      {a.unconf.status === 'open' && (
+                        <button
+                          className="apt-unconf-confirm"
+                          disabled={confirmingId === a.uuid || a.freeTokens === 0 || a.unconf.sessionUnavailable}
+                          title={a.unconf.sessionUnavailable ? 'Session not available' : a.freeTokens === 0 ? 'No free tokens left' : `Give the next token${a.freeTokens != null ? ` (${a.freeTokens} free)` : ''}`}
+                          onClick={() => confirmRow(a)}
+                        >{confirmingId === a.uuid ? 'Confirming…' : a.freeTokens === 0 ? 'Full' : 'Confirm'}</button>
+                      )}
+                      <button className="apt-dots-btn" onClick={() => setSelected(a)}><img src={dotsIcon} alt="more" /></button>
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                <tr key={a.uuid ?? a.id}>
+                  <td className="apt-id">{a.id}</td>
+                  <td>
+                    <div className="apt-patient-cell">
+                      <img src={a.avatar} alt={a.patient} className="patient-avatar" />
+                      <div>
+                        <div className="apt-patient-name">{a.patient} {a.followUp && followUpsOn && <FollowUpTag info={a.followUp} showBooked={false} />}{a.move && <MoveTag info={a.move} side="from" />}</div>
                         <div className="apt-patient-phone">{a.phone}</div>
                       </div>
                     </div>
@@ -337,8 +562,11 @@ const Appointments: FC = () => {
                     </div>
                   </td>
                   <td><Badge text={a.bookingMethod} {...bookingProps[a.bookingMethod]} showDot={false} /></td>
-                  <td><Badge text={a.status} {...statusProps[a.status]} /></td>
                   <td>
+                    <Badge text={a.status} {...statusProps[a.status]} />
+                    {a.move?.movedTo && <span className="apt-unconf-sub" title={moveLinkFull(a.move.movedTo)}>→ {moveLinkLabel(a.move.movedTo)}</span>}
+                  </td>
+                  {paymentsOn && <td>
                     {a.uuid && (
                       <PaymentToggle
                         appointmentId={a.uuid}
@@ -347,9 +575,11 @@ const Appointments: FC = () => {
                         onChange={pay => applyPayment(a.uuid!, pay)}
                         onError={handlePaymentError}
                         label={`Token ${a.token}`}
+                        patientId={a.patientId}
+                        cancelled={a.status === 'Cancelled' || a.status === 'Moved'}
                       />
                     )}
-                  </td>
+                  </td>}
                   <td>
                     <button className="apt-dots-btn" onClick={() => setSelected(a)}><img src={dotsIcon} alt="more" /></button>
                   </td>
@@ -414,6 +644,67 @@ const Appointments: FC = () => {
             </div>
           </div>
 
+          {selected.kind === 'unconfirmed' && selectedUnconf ? (
+            <>
+              <h3 className="apt-section-title">Unconfirmed booking</h3>
+              <div className="apt-detail-card">
+                <div className="apt-detail-card-row">
+                  <Badge text={selected.status} {...statusProps[selected.status]} />
+                </div>
+                <div className="apt-detail-card-divider" />
+                <div className="apt-detail-card-row apt-detail-doctor-row">
+                  <div className="apt-detail-doctor-left">
+                    <img src={selected.doctorAvatar} alt={selected.doctor} className="apt-detail-doc-avatar" />
+                    <span className="apt-detail-doc-name">{selected.doctor || selectedUnconf.doctor.name}</span>
+                  </div>
+                  <div className="apt-detail-card-vdivider" />
+                  <span className="apt-detail-doc-specialty">{selected.specialty}</span>
+                </div>
+                <div className="apt-detail-card-row">
+                  <div className="apt-token-box">
+                    <span className="apt-token-label">Token number</span>
+                    <span className="apt-token-number">
+                      {selectedUnconf.status === 'confirmed' && selectedUnconf.appointment ? String(selectedUnconf.appointment.tokenNumber).padStart(2, '0') : '—'}
+                    </span>
+                  </div>
+                </div>
+                <div className="apt-booking-list">
+                  {[
+                    { label: 'Appointment Date', value: selected.date },
+                    { label: 'Session Time', value: selected.session },
+                    { label: 'Free tokens', value: selectedUnconf.status === 'open' && selected.freeTokens != null ? (selected.freeTokens === 0 ? 'None (session full)' : String(selected.freeTokens)) : '' },
+                    { label: 'Added', value: `${timeAgo(selectedUnconf.createdAt)}${selectedUnconf.creator?.name ? ` by ${selectedUnconf.creator.name}` : ''}` },
+                    { label: 'Note', value: selectedUnconf.note ?? '' },
+                    { label: 'Calls', value: selectedUnconf.callAttempts > 0 ? `${selectedUnconf.callAttempts}×${selectedUnconf.lastCallResult ? ` · last: ${CALL_RESULT_LABELS[selectedUnconf.lastCallResult]}` : ''}${selectedUnconf.lastCalledAt ? ` (${timeAgo(selectedUnconf.lastCalledAt)})` : ''}` : '' },
+                    { label: 'Cancelled', value: selectedUnconf.status === 'cancelled' ? [selectedUnconf.cancelReason ? CANCEL_REASON_LABELS[selectedUnconf.cancelReason] : '', selectedUnconf.cancelNote, selected.cancelledBy ? `by ${selected.cancelledBy}` : ''].filter(Boolean).join(' · ') : '' },
+                  ].filter(item => item.value).map((item, i, arr) => (
+                    <div key={item.label}>
+                      <div className="apt-booking-item">
+                        <span className="apt-booking-label">{item.label}</span>
+                        <span className="apt-booking-value">{item.value}</span>
+                      </div>
+                      {i < arr.length - 1 && <div className="apt-detail-card-divider" />}
+                    </div>
+                  ))}
+                </div>
+              </div>
+              {selectedUnconf.status === 'open' && (
+                <UnconfirmedActions
+                  key={selectedUnconf.id}
+                  booking={selectedUnconf}
+                  freeTokens={selected.freeTokens}
+                  onConfirmed={appt => {
+                    setToast(`Token ${String(appt.tokenNumber).padStart(2, '0')} given to ${selected.patient}`)
+                    setSelected(null)
+                    fetchAppointments(page)
+                  }}
+                  onChanged={msg => { setToast(msg); setSelected(null); fetchAppointments(page) }}
+                  onStale={msg => { setToast(msg); setSelected(null); fetchAppointments(page) }}
+                />
+              )}
+            </>
+          ) : (
+          <>
           <h3 className="apt-section-title">Appointment Details</h3>
           <div className="apt-detail-card">
             <div className="apt-detail-card-row">
@@ -434,9 +725,8 @@ const Appointments: FC = () => {
                 <span className="apt-token-number">{selected.token}</span>
               </div>
             </div>
-            {selected.uuid && (
-              <div className="apt-booking-item" style={{ alignItems: 'flex-start' }}>
-                <span className="apt-booking-label">Payment</span>
+            {paymentsOn && selected.uuid && (
+              <div className="apt-payment-section">
                 <PaymentToggle
                   appointmentId={selected.uuid}
                   payment={selected.payment ?? {}}
@@ -444,7 +734,9 @@ const Appointments: FC = () => {
                   onChange={pay => applyPayment(selected.uuid!, pay)}
                   onError={handlePaymentError}
                   label={`Token ${selected.token}`}
+                  patientId={selected.patientId}
                   showDetail
+                  cancelled={selected.status === 'Cancelled' || selected.status === 'Moved'}
                 />
               </div>
             )}
@@ -457,6 +749,18 @@ const Appointments: FC = () => {
                 { label: 'Session Time', value: selected.sessionEnded ? `${selected.session} (Session ended)` : selected.session },
                 { label: 'Booking Method', value: selected.bookingMethod },
                 { label: 'Booked Date', value: selected.bookedDate },
+                ...(selected.followUp?.followUpOf ? [{
+                  label: 'Follow-up of',
+                  value: `Token ${String(selected.followUp.followUpOf.tokenNumber).padStart(2, '0')}, ${shortDay(selected.followUp.followUpOf.appointmentDate)} · ${selected.followUp.followUpOf.doctor.name}`,
+                }] : []),
+                ...(selected.followUp?.followUpNote ? [{ label: 'Follow-up note', value: selected.followUp.followUpNote }] : []),
+                ...(selected.move?.movedFrom ? [{ label: 'Moved from', value: moveLinkFull(selected.move.movedFrom) }] : []),
+                ...(selected.move?.movedTo ? [{ label: 'Moved to', value: moveLinkFull(selected.move.movedTo) }] : []),
+                ...(selected.move?.moveNote ? [{ label: 'Move note', value: selected.move.moveNote }] : []),
+                ...((selected.followUp?.followUps ?? []).map((f, i) => ({
+                  label: i === 0 ? 'Follow-ups booked' : '',
+                  value: `Token ${String(f.tokenNumber).padStart(2, '0')}, ${shortDay(f.appointmentDate)} · ${f.doctor.name}${f.tokenStatus === 'cancelled' ? ' (cancelled)' : ''}`,
+                }))),
               ].map((item, i, arr) => (
                 <div key={item.label}>
                   <div className="apt-booking-item">
@@ -468,11 +772,13 @@ const Appointments: FC = () => {
               ))}
             </div>
 
-            {selected.status === 'Cancelled' && (
+            {(selected.status === 'Cancelled' || selected.status === 'Moved') && (
               <div className="apt-booking-list">
                 {[
-                  { label: 'Cancelled By', value: selected.cancelledBy ?? '-' },
-                  { label: 'Cancelled On', value: selected.cancelledOn ?? '-' },
+                  { label: selected.status === 'Moved' ? 'Moved By' : 'Cancelled By', value: selected.cancelledBy ?? '-' },
+                  ...(selected.payment?.cancelReason ? [{ label: 'Reason', value: cancelReasonLabel(selected.payment.cancelReason) }] : []),
+                  // The server has no cancel time yet; show the row only once it sends cancelledAt
+                  ...(selected.cancelledOn ? [{ label: selected.status === 'Moved' ? 'Moved On' : 'Cancelled On', value: selected.cancelledOn }] : []),
                 ].map((item, i, arr) => (
                   <div key={item.label}>
                     <div className="apt-booking-item">
@@ -485,24 +791,99 @@ const Appointments: FC = () => {
               </div>
             )}
           </div>
-          {selected.patientId && canEditPatient(selected.creatorRole, selected.tokenStatus) && (
+          {isEnabled('editPatient') && selected.patientId && canEditPatient(selected.creatorRole, selected.tokenStatus) && (
             <div style={{ padding: '16px 0 0' }}>
               <button className="ip-btn ip-cancel" style={{ width: '100%' }} onClick={() => setEditing(selected)}>
                 Edit Patient Details
               </button>
             </div>
           )}
-          {selected.status !== 'Cancelled' && (
+          {followUpsOn && selected.uuid && selected.doctorId && (selected.tokenStatus === 'done' || selected.tokenStatus === 'ongoing') && (
+            <div style={{ padding: '16px 0 0' }}>
+              <button className="ip-btn ip-submit" style={{ width: '100%' }} onClick={() => setFollowUpFor(selected)}>
+                Book Follow-up
+              </button>
+            </div>
+          )}
+          {isEnabled('appointments.reschedule') && selected.uuid && (selected.doctorId || activeDoctor?.id) && canMoveToken(selected.move ?? {}, selected.tokenStatus) && (
+            <div style={{ padding: '16px 0 0' }}>
+              <button className="ip-btn ip-cancel" style={{ width: '100%' }} onClick={() => setMoveFor(selected)}>
+                Move to Another Day
+              </button>
+            </div>
+          )}
+          {selected.status !== 'Cancelled' && selected.status !== 'Moved' && (
             <div style={{ padding: '16px 0 0' }}>
               <button className="ip-btn ip-submit" style={{ width: '100%', background: '#F04438' }} onClick={() => setShowCancelConfirm(true)}>
                 Cancel Appointment
               </button>
             </div>
           )}
+          </>
+          )}
         </SlidePanel>
       )}
 
-      {showCancelConfirm && (
+      {followUpFor?.uuid && followUpFor.doctorId && (
+        <FollowUpModal
+          source={{
+            appointmentId: followUpFor.uuid,
+            tokenNumber: followUpFor.token,
+            appointmentDate: followUpFor.rawDate,
+            patientName: followUpFor.patient,
+            doctorId: followUpFor.doctorId,
+            doctorName: followUpFor.doctor,
+          }}
+          onClose={() => setFollowUpFor(null)}
+          onCreated={created => {
+            const srcId = followUpFor.uuid
+            const link = { id: created.id, tokenNumber: created.tokenNumber, appointmentDate: created.appointmentDate, tokenStatus: created.tokenStatus, doctor: { id: created.doctor.id, name: created.doctor.name } }
+            setSelected(cur => (cur && cur.uuid === srcId ? { ...cur, followUp: { ...cur.followUp, followUps: [link, ...(cur.followUp?.followUps ?? [])] } } : cur))
+            setFollowUpFor(null)
+            setToast(`Follow-up booked: Token ${String(created.tokenNumber).padStart(2, '0')}, ${shortDay(created.appointmentDate)} · ${created.doctor.name}${created.followUpFee === 0 ? ' (free)' : ''}`)
+            fetchAppointments()
+          }}
+        />
+      )}
+
+      {moveFor?.uuid && (moveFor.doctorId || activeDoctor?.id) && (
+        <RescheduleModal
+          source={{
+            appointmentId: moveFor.uuid,
+            tokenNumber: moveFor.token,
+            appointmentDate: moveFor.rawDate,
+            scheduleId: moveFor.scheduleId,
+            patientName: moveFor.patient,
+            doctorId: moveFor.doctorId ?? activeDoctor!.id,
+            doctorName: moveFor.doctor || activeDoctor?.name || 'Doctor',
+            payment: paymentsOn ? moveFor.payment : undefined,
+          }}
+          onClose={() => setMoveFor(null)}
+          onMoved={res => { setMoveFor(null); setSelected(null); setToast(movedToast(res)); fetchAppointments(page) }}
+          onStale={msg => { setMoveFor(null); setSelected(null); setToast(msg); fetchAppointments(page) }}
+        />
+      )}
+
+      {showCancelConfirm && paidCancelFlow && selected?.uuid && (
+        <CancelPaidTokenModal
+          appointmentId={selected.uuid}
+          payment={selected.payment!}
+          label={`Token ${selected.token}`}
+          canMark={canMarkPayment}
+          onClose={() => setShowCancelConfirm(false)}
+          onCancelled={res => {
+            const uuid = selected.uuid
+            const payment = { ...pickPayment(res.payment ?? selected.payment), cancelReason: res.cancelReason ?? null }
+            const done = (a: Appointment): Appointment => ({ ...a, status: 'Cancelled', tokenStatus: 'cancelled', payment, cancelledBy: cancelledByMe() })
+            setAppointments(prev => prev.map(a => a.uuid === uuid ? done(a) : a))
+            setSelected(prev => prev && prev.uuid === uuid ? done(prev) : prev)
+            setToast(cancelledToast(`Token ${selected.token}`, payment))
+            setShowCancelConfirm(false)
+          }}
+        />
+      )}
+
+      {showCancelConfirm && !paidCancelFlow && (
         <Modal onClose={() => setShowCancelConfirm(false)}>
           <div style={{ width: 380, padding: 24, textAlign: 'center' }}>
             <h3 style={{ margin: '0 0 8px', fontSize: 16, fontWeight: 700, color: '#0A0A0A', fontFamily: 'Manrope' }}>Cancel Appointment</h3>
@@ -535,6 +916,7 @@ const Appointments: FC = () => {
         <ScheduleAppointmentModal
           onClose={() => setShowSchedule(false)}
           onCreated={created => setAppointments(prev => [mapApiAppointment(created as unknown as ApiAppointment), ...prev])}
+          onUnconfirmedSaved={() => fetchAppointments(page)}
         />
       )}
     </div>

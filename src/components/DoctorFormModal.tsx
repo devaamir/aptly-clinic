@@ -1,10 +1,13 @@
 import type { FC } from 'react'
+import { needsCompression, prepareImage } from '../utils/image'
+import ImageCompressing from './ImageCompressing'
 import React, { useState, useRef, useEffect } from 'react'
 import Modal from './Modal'
 import FormField from './FormField'
 import { createDoctor, updateDoctor, getDoctorsList } from '../services/api'
-import type { DoctorDetail, DoctorListItem } from '../services/types'
+import type { DoctorDetail, DoctorListItem, Speciality } from '../services/types'
 import { useAppContext } from '../context/AppContext'
+import { useFeature } from '../context/FeaturesContext'
 import cameraIcon from '../assets/icons/camera-icon.svg'
 import smsIcon from '../assets/icons/sms.svg'
 import avatarIcon from '../assets/icons/avatar-icon.svg'
@@ -105,10 +108,10 @@ interface DoctorFormModalProps {
   /** Pass a doctor to open in edit mode, omit for create mode */
   doctor?: DoctorDetail
   onClose: () => void
-  /** Called after successful create with the raw API doctor data */
-  onCreated?: (doctor: import('../services/types').AppointmentDoctor) => void
-  /** Called after successful edit with the merged doctor detail */
-  onUpdated?: (doctor: DoctorDetail) => void
+  /** Called after successful create with the raw API doctor data. `added`: specialties the server added to the clinic's list */
+  onCreated?: (doctor: import('../services/types').AppointmentDoctor, added: Speciality[]) => void
+  /** Called after successful edit with the merged doctor detail. `added`: specialties the server added to the clinic's list */
+  onUpdated?: (doctor: DoctorDetail, added: Speciality[]) => void
 }
 
 type ApiError = { response?: { data?: { errors?: { field: string; message: string }[]; message?: string } } }
@@ -123,7 +126,23 @@ const FIELD_MAP: Record<string, string> = {
 
 const DoctorFormModal: FC<DoctorFormModalProps> = ({ doctor, onClose, onCreated, onUpdated }) => {
   const isEdit = !!doctor
-  const { specialties, medicalSystems, qualifications } = useAppContext()
+  const { specialties, medicalSystems, qualifications, activeContext, setActiveContext } = useAppContext()
+  // On (default): any specialty, the server adds missing ones to the clinic's list.
+  // Off: only the clinic's own specialties (plus the doctor's current ones, so their chips still show).
+  const autoAddSpecialties = useFeature('doctors.autoAddSpecialties')
+  const clinicSpecialties = activeContext?.medicalCenter?.specialties ?? []
+  const specialtyOptions = autoAddSpecialties || !clinicSpecialties.length
+    ? specialties
+    : [...clinicSpecialties, ...(doctor?.specialties ?? []).filter(s => !clinicSpecialties.some(c => c.id === s.id))]
+
+  /** Keep the clinic's specialty list on screen in step with what the server added */
+  const applyAddedSpecialties = (added: Speciality[]) => {
+    if (!added.length || !activeContext) return
+    const current = activeContext.medicalCenter.specialties ?? []
+    const fresh = added.filter(a => !current.some(c => c.id === a.id))
+    if (!fresh.length) return
+    setActiveContext({ ...activeContext, medicalCenter: { ...activeContext.medicalCenter, specialties: [...current, ...fresh] } })
+  }
 
   const { salutation: initSalutation, name: initName } = extractSalutation(doctor?.name ?? '')
 
@@ -145,6 +164,7 @@ const DoctorFormModal: FC<DoctorFormModalProps> = ({ doctor, onClose, onCreated,
 
   // Avatar
   const [avatarPreview, setAvatarPreview] = useState<string | null>(doctor?.profilePicture ?? null)
+  const [compressing, setCompressing] = useState(false)
   const avatarFileRef = useRef<File | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -255,7 +275,11 @@ const DoctorFormModal: FC<DoctorFormModalProps> = ({ doctor, onClose, onCreated,
               qualificationIds: selectedQualificationIds,
             }
         const res = await updateDoctor(doctor!.id, body)
-        if (res.success) onUpdated?.({ ...doctor!, ...res.data })
+        if (res.success) {
+          const { addedClinicSpecialties: added = [], ...data } = res.data
+          applyAddedSpecialties(added)
+          onUpdated?.({ ...doctor!, ...data }, added)
+        }
       } else {
         const body = avatarFileRef.current
           ? buildFormData(true)
@@ -273,7 +297,12 @@ const DoctorFormModal: FC<DoctorFormModalProps> = ({ doctor, onClose, onCreated,
               ...(form.estimateConsultationTime && { estimateConsultationTime: Number(form.estimateConsultationTime) }),
             }
         const res = await createDoctor(body)
-        if (res.success) { onCreated?.(res.data); setCreated(true) }
+        if (res.success) {
+          const { addedClinicSpecialties: added = [], ...data } = res.data
+          applyAddedSpecialties(added)
+          onCreated?.(data, added)
+          setCreated(true)
+        }
       }
     } catch (err) {
       handleApiError(err)
@@ -310,6 +339,7 @@ const DoctorFormModal: FC<DoctorFormModalProps> = ({ doctor, onClose, onCreated,
                 <div className="doc-avatar-upload">
                   <div className="doc-avatar-wrap" onClick={() => !isReadOnly && fileInputRef.current?.click()}>
                     <img src={avatarPreview ?? avatarIcon} alt="upload" className="doc-avatar-circle" />
+                    {compressing && <ImageCompressing round />}
                     {!isReadOnly && (
                       <div className="doc-camera-btn" onClick={() => fileInputRef.current?.click()}>
                         <img src={cameraIcon} alt="camera" style={{ width: 18, height: 18 }} />
@@ -324,7 +354,19 @@ const DoctorFormModal: FC<DoctorFormModalProps> = ({ doctor, onClose, onCreated,
                     )}
                   </div>
                   <input ref={fileInputRef} type="file" accept="image/*" style={{ display: 'none' }}
-                    onChange={e => { const f = e.target.files?.[0]; if (f) { avatarFileRef.current = f; setAvatarPreview(URL.createObjectURL(f)) } }} />
+                    onChange={async e => {
+                      const picked = e.target.files?.[0]
+                      e.target.value = ''
+                      if (!picked) return
+                      setSubmitError(null)
+                      // Over 2 MB: shrink it in the browser before it's sent
+                      if (needsCompression(picked)) setCompressing(true)
+                      const { file: f, error } = await prepareImage(picked)
+                      setCompressing(false)
+                      if (!f) { setSubmitError(error); return }
+                      avatarFileRef.current = f
+                      setAvatarPreview(URL.createObjectURL(f))
+                    }} />
                 </div>
 
                 {/* Name (with doctor search in create mode) */}
@@ -436,7 +478,7 @@ const DoctorFormModal: FC<DoctorFormModalProps> = ({ doctor, onClose, onCreated,
                       search={specialtySearch}
                       onSearchChange={setSpecialtySearch}
                       onSelect={id => setSelectedSpecialtyIds(p => [...p, id])}
-                      allItems={specialties}
+                      allItems={specialtyOptions}
                       errorKey="specialty"
                       placeholder="Search specialty..."
                       isReadOnly={isReadOnly}
@@ -522,7 +564,7 @@ const DoctorFormModal: FC<DoctorFormModalProps> = ({ doctor, onClose, onCreated,
             {submitError && <p className="doc-submit-error" style={{ margin: '0 24px' }}>{submitError}</p>}
             <div className="ip-actions" style={{ padding: '16px 24px' }}>
               <button className="ip-btn ip-cancel" onClick={onClose}>Cancel</button>
-              <button className="ip-btn ip-submit" onClick={handleSubmit} disabled={loading}>
+              <button className="ip-btn ip-submit" onClick={handleSubmit} disabled={loading || compressing}>
                 {loading ? (isEdit ? 'Saving...' : 'Adding...') : (isEdit ? 'Save Changes' : 'Add Doctor')}
               </button>
             </div>

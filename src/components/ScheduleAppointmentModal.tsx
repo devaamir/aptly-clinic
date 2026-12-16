@@ -6,8 +6,13 @@ import Badge from './Badge'
 import PrintSettingsPanel from './PrintSettingsPanel'
 import { printPrescription, opSheetFromAppointment } from '../utils/prescriptionPrint'
 import { usePrintSettings } from '../hooks/usePrintSettings'
+import { usePaymentPermission } from '../hooks/usePaymentPermission'
+import { useFeatures } from '../context/FeaturesContext'
 import { useAppContext } from '../context/AppContext'
-import { searchPatients, getDoctors, getDoctorSchedule, createAppointment, createPatient } from '../services/api'
+import { searchPatients, getDoctors, getDoctorSchedule, createAppointment, createPatient, getPaymentCredits, updateAppointmentPayment, getUnconfirmedBookings, createUnconfirmedBooking, confirmUnconfirmedBooking } from '../services/api'
+import type { PaymentCredit, PaymentMethod, UnconfirmedBooking } from '../services/types'
+import { UNCONFIRMED_NOTE_MAX, parseUnconfirmedError, timeAgo, dayLabel, sessionLabel } from '../utils/unconfirmed'
+import { PAYMENT_METHODS, PAYMENT_NOTE_MAX, formatRupees, isPaid, methodLabel, paidAmountLabel, paymentErrorMessage, pickPayment, tokenDateLabel } from '../utils/payment'
 import type { Patient, AppointmentDoctor, DoctorSchedule, CreatedAppointment, CreatePatientRequest } from '../services/api'
 import { AGE_INPUT_ERROR, MAX_AGE, ageInputFromDob, dobFromAgeInput, parseAgeInput } from '../utils/patient'
 import calendarIcon from '../assets/icons/calendar.svg'
@@ -15,6 +20,8 @@ import doctorProfileImg from '../assets/images/doctor-profile.png'
 import userProfileImg from '../assets/images/user-profile.png'
 // Modal styles (sch-*, doc-name-*) live with the Appointments page and are shared
 import '../pages/Appointments.css'
+import './PaymentToggle.css'
+import './UnconfirmedPanel.css'
 
 const to12h = (t: string) => {
   const [h, m] = t.slice(0, 5).split(':').map(Number)
@@ -27,6 +34,10 @@ interface ScheduleAppointmentModalProps {
   initialDoctorId?: string
   onClose: () => void
   onCreated?: (appointment: CreatedAppointment) => void
+  /** Saved as an unconfirmed booking (no token) */
+  onUnconfirmedSaved?: () => void
+  /** Patient to pre-select (e.g. from Patient Details); the user can still clear it */
+  initialPatient?: Patient
 }
 
 interface ScheduleAppointmentFormProps extends ScheduleAppointmentModalProps {
@@ -34,7 +45,7 @@ interface ScheduleAppointmentFormProps extends ScheduleAppointmentModalProps {
   onNext: () => void
 }
 
-const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoctorId, onClose, onCreated, onNext }) => {
+const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoctorId, initialPatient, onClose, onCreated, onUnconfirmedSaved, onNext }) => {
   const { activeContext, activeDoctor, specialties: contextSpecialties } = useAppContext()
   const isDoctor = activeContext?.role?.toLowerCase() === 'doctor'
   const specialties = activeContext?.medicalCenter?.specialties?.length
@@ -46,12 +57,12 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
   const [selectedDate, setSelectedDate] = useState<string>(new Date().toDateString())
   const [selectedSession, setSelectedSession] = useState<string | null>(null)
   const [submitted, setSubmitted] = useState(false)
-  const [patientName, setPatientName] = useState('')
-  const [patientPhone, setPatientPhone] = useState('')
-  const [patientGender, setPatientGender] = useState('')
-  const [patientDob, setPatientDob] = useState('') // kept for backend; not shown in UI
-  const [patientAge, setPatientAge] = useState('') // shown in UI; converted to DOB on submit
-  const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null)
+  const [patientName, setPatientName] = useState(initialPatient?.name ?? '')
+  const [patientPhone, setPatientPhone] = useState(initialPatient?.phoneNumber ?? '')
+  const [patientGender, setPatientGender] = useState(initialPatient?.gender ?? '')
+  const [patientDob, setPatientDob] = useState(initialPatient?.dateOfBirth ?? '') // kept for backend; not shown in UI
+  const [patientAge, setPatientAge] = useState(() => initialPatient ? ageInputFromDob(initialPatient.dateOfBirth) : '') // shown in UI; converted to DOB on submit
+  const [selectedPatient, setSelectedPatient] = useState<Patient | null>(initialPatient ?? null)
   const [phoneResults, setPhoneResults] = useState<Patient[]>([])
   const [phoneSearchLoading, setPhoneSearchLoading] = useState(false)
   const [phoneError, setPhoneError] = useState('')
@@ -91,16 +102,20 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
   useEffect(() => {
     if (!selectedDoctor || !activeContext) { setDoctorSchedules([]); return }
     const dateStr = new Date(selectedDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+    // A slower answer for a date or doctor that is no longer picked must not replace the current one
+    let stale = false
+    setDoctorSchedules([])
     setScheduleLoading(true)
     getDoctorSchedule(selectedDoctor, dateStr, activeContext.medicalCenter.id)
       .then(res => {
-        if (!res.success) return
+        if (stale || !res.success) return
         setDoctorSchedules(res.data)
         // Only one session that day → pick it automatically
         if (res.data.length === 1) setSelectedSession(res.data[0].id)
       })
-      .catch(() => setDoctorSchedules([]))
-      .finally(() => setScheduleLoading(false))
+      .catch(() => { if (!stale) setDoctorSchedules([]) })
+      .finally(() => { if (!stale) setScheduleLoading(false) })
+    return () => { stale = true }
   }, [selectedDoctor, selectedDate, activeContext])
 
   const dateScrollRef = useRef<HTMLDivElement>(null)
@@ -133,6 +148,52 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
   const { settings: printSettings, update: updatePrintSettings, canEdit: canEditPrintSettings, saveError: printSaveError } = usePrintSettings()
   const [showPrintSettings, setShowPrintSettings] = useState(false)
 
+  // Optional: picking a method marks the token paid right after booking. Nothing is picked by default
+  // (tap the chosen one again to clear it), and the booking never depends on it.
+  const { canMark: canMarkRole } = usePaymentPermission()
+  const { isEnabled } = useFeatures()
+  // No "paid at booking" when the clinic has payments switched off
+  const canMarkPayment = canMarkRole && isEnabled('payments')
+  const creditsOn = isEnabled('payments.credits')
+  const [payMethod, setPayMethod] = useState<PaymentMethod | null>(null)
+  const [payNote, setPayNote] = useState('')
+  const [paymentError, setPaymentError] = useState<string | null>(null)
+  // The selected patient's carried credits (money from a cancelled visit). The oldest is picked by
+  // default, since the patient has already paid; payMethod is then only for any extra.
+  const [credits, setCredits] = useState<PaymentCredit[]>([])
+  const [useCredit, setUseCredit] = useState<string | null>(null)
+  useEffect(() => {
+    setCredits([]); setUseCredit(null)
+    if (!selectedPatient?.id || !(selectedPatient.openCreditTotal ?? 0) || !canMarkPayment || !creditsOn) return
+    let stale = false
+    getPaymentCredits(selectedPatient.id).then(res => {
+      if (stale || !res.success) return
+      const list = res.data.credits.filter(c => c.creditRemaining > 0)
+      setCredits(list)
+      setUseCredit(list[0]?.appointmentId ?? null)
+    }).catch(() => { /* booking works without it */ })
+    return () => { stale = true }
+  }, [selectedPatient?.id, canMarkPayment, creditsOn]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Unconfirmed bookings ("I'll call on the day"): no token, doesn't use the limit. Opt-in per clinic.
+  const unconfirmedOn = isEnabled('booking.unconfirmed')
+  const [unconfMode, setUnconfMode] = useState(false)
+  const [unconfNote, setUnconfNote] = useState('')
+  const [savedUnconf, setSavedUnconf] = useState<UnconfirmedBooking | null>(null)
+  // The picked patient already has an open unconfirmed booking for this session: Submit confirms it
+  const [existingUnconf, setExistingUnconf] = useState<UnconfirmedBooking | null>(null)
+  const selectedDateYmd = new Date(selectedDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+  useEffect(() => {
+    setExistingUnconf(null)
+    if (!unconfirmedOn || !selectedPatient?.id || !selectedSession) return
+    let stale = false
+    getUnconfirmedBookings({ date: selectedDateYmd, doctorScheduleId: selectedSession, status: ['open'] })
+      .then(res => { if (!stale && res.success) setExistingUnconf(res.data.find(b => b.patient.id === selectedPatient.id) ?? null) })
+      .catch(() => { /* booking works without it */ })
+    return () => { stale = true }
+  }, [unconfirmedOn, selectedPatient?.id, selectedSession, selectedDateYmd])
+  const savingUnconf = unconfMode && !existingUnconf
+
   // "0.8" = 8 months, "1.6" = 1 year 6 months (see parseAgeInput)
   const parsedAge = patientAge.trim() === '' ? null : parseAgeInput(patientAge)
   const ageError = !selectedPatient && patientAge.trim() !== '' && !parsedAge ? AGE_INPUT_ERROR : undefined
@@ -153,15 +214,58 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
         const pr = await createPatient(body)
         if (!pr.success) { setSubmitError(pr.message || 'Could not add the patient. Please try again.'); return }
         patientId = pr.data.id
+        // Keep the new patient so a retry doesn't create them twice
+        setSelectedPatient(pr.data)
       }
-      const res = await createAppointment({
-        appointmentDate: new Date(selectedDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
-        doctorScheduleId: selectedSession,
-        patientId,
-      })
+      if (savingUnconf) {
+        try {
+          const ur = await createUnconfirmedBooking({
+            patientId, doctorScheduleId: selectedSession, appointmentDate: selectedDateYmd,
+            ...(unconfNote.trim() ? { note: unconfNote.trim() } : {}),
+          })
+          if (ur.success) { setSavedUnconf(ur.data); onUnconfirmedSaved?.() }
+        } catch (err) {
+          const e = parseUnconfirmedError(err)
+          setSubmitError(e.code === 'ALREADY_HAS_TOKEN' && e.tokenNumber ? `${e.message} (token ${e.tokenNumber})` : e.message)
+        }
+        return
+      }
+      let res: { success: boolean; data: CreatedAppointment }
+      if (existingUnconf) {
+        // Confirm the saved unconfirmed booking instead of booking a second time
+        try {
+          const cr = await confirmUnconfirmedBooking(existingUnconf.id)
+          res = { success: cr.success, data: cr.data.appointment }
+        } catch (err) {
+          const e = parseUnconfirmedError(err)
+          if (e.code === 'ALREADY_CONFIRMED' || e.code === 'EXPIRED' || e.code === 'NOT_OPEN' || e.code === 'NOT_FOUND') setExistingUnconf(null)
+          setSubmitError(e.code === 'ALREADY_CONFIRMED' && e.appointment ? `Already confirmed: token ${e.appointment.tokenNumber}` : e.message)
+          return
+        }
+      } else {
+        res = await createAppointment({
+          appointmentDate: selectedDateYmd,
+          doctorScheduleId: selectedSession,
+          patientId,
+        })
+      }
       if (res.success) {
-        setCreatedAppointment(res.data)
-        onCreated?.(res.data)
+        let created = res.data
+        if (canMarkPayment && (payMethod || useCredit)) {
+          // The token is already booked; a failed payment call only shows a note on the confirmation
+          try {
+            const pay = await updateAppointmentPayment(created.id, useCredit
+              ? { paymentStatus: 'paid', useCreditFrom: useCredit, ...(payMethod ? { paymentMethod: payMethod } : {}), paymentNote: payNote.trim() || null }
+              : { paymentStatus: 'paid', paymentMethod: payMethod!, paymentNote: payNote.trim() || null })
+            if (pay.success) created = { ...created, ...pickPayment(pay.data) }
+          } catch (err) {
+            setPaymentError(useCredit
+              ? `Token booked, but the carried credit wasn't used: ${paymentErrorMessage(err)} You can use it from Mark paid in the list.`
+              : `Token booked, but it was not marked paid: ${paymentErrorMessage(err)} You can mark it from the list.`)
+          }
+        }
+        setCreatedAppointment(created)
+        onCreated?.(created)
         setSubmitted(true)
       }
     } catch (err: unknown) {
@@ -183,10 +287,36 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
     return h >= start && h < end
   })()
 
+  // Today's session is past its stop time. Staff can still book a confirmed token (walk-ins),
+  // but an unconfirmed booking is refused by the server ("already ended"), so it isn't offered.
+  const selectedScheduleRow = doctorSchedules.find(s => s.id === selectedSession)
+  const sessionEnded = !!selectedScheduleRow && (() => {
+    const [h, m] = selectedScheduleRow.stopTime.split(':').map(Number)
+    const stop = new Date(selectedDate); stop.setHours(h, m, 0, 0)
+    return new Date() > stop
+  })()
+  useEffect(() => { if (sessionEnded) setUnconfMode(false) }, [sessionEnded])
+
   return (
     <Modal onClose={onClose}>
       <div style={{ width: 564 }}>
-        {submitted ? (
+        {savedUnconf ? (
+          <div className="sch-unconf-done">
+            <h2>Saved as unconfirmed</h2>
+            <p>No token yet, and it doesn't use the token limit. When {savedUnconf.patient.name} calls on the day (or you call them), confirm it from the queue's Unconfirmed list to give the next token.</p>
+            <dl>
+              <dt>Patient</dt><dd>{savedUnconf.patient.name} · +91 {savedUnconf.patient.phoneNumber}</dd>
+              <dt>Doctor</dt><dd>{savedUnconf.doctor.name}</dd>
+              <dt>Date</dt><dd>{dayLabel(savedUnconf.appointmentDate)}</dd>
+              <dt>Session</dt><dd>{sessionLabel(savedUnconf)}</dd>
+              {savedUnconf.note && <><dt>Note</dt><dd>{savedUnconf.note}</dd></>}
+            </dl>
+            <div className="sch-confirm-actions" style={{ marginTop: 12 }}>
+              <button className="sch-confirm-btn sch-confirm-btn--secondary" onClick={onNext}>Next</button>
+              <button className="sch-confirm-done" onClick={onClose}>Done</button>
+            </div>
+          </div>
+        ) : submitted ? (
           <div className="sch-confirm">
             <div className="sch-confirm-token-half">
               {isLive && (
@@ -214,6 +344,11 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                   { label: 'Session', value: createdAppointment ? `${to12h(createdAppointment.schedule.startTime)} – ${to12h(createdAppointment.schedule.stopTime)}` : '—' },
                   { label: 'Doctor', value: createdAppointment?.doctor.name ?? '—' },
                   { label: 'Booked Date & Time', value: createdAppointment ? new Date(createdAppointment.createdAt).toLocaleString('en-US', { month: 'short', day: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—' },
+                  ...(createdAppointment && isPaid(createdAppointment)
+                    ? [{ label: 'Payment', value: ['Paid', paidAmountLabel(createdAppointment), (createdAppointment.creditAmount ?? 0) > 0 && createdAppointment.paymentMethod !== 'credit'
+                        ? `${formatRupees(createdAppointment.creditAmount!)} carried + ${methodLabel(createdAppointment.paymentMethod)}`
+                        : methodLabel(createdAppointment.paymentMethod)].join(' · ') }]
+                    : []),
                 ].map((item, i, arr) => (
                   <div key={item.label}>
                     <div className="sch-confirm-info-row">
@@ -225,8 +360,9 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                 ))}
               </div>
               )}
+              {paymentError && <div className="sch-pay-error">{paymentError}</div>}
               <div className="sch-confirm-actions">
-                <div className="sch-confirm-print-group">
+                {isEnabled('printOpSheet') && <div className="sch-confirm-print-group">
                   <button
                     className="sch-confirm-btn sch-confirm-btn--secondary"
                     disabled={!createdAppointment}
@@ -240,7 +376,7 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                       onClick={() => setShowPrintSettings(v => !v)}
                     >⚙</button>
                   )}
-                </div>
+                </div>}
                 <button className="sch-confirm-btn sch-confirm-btn--secondary" onClick={onNext}>Next</button>
                 <button className="sch-confirm-done" onClick={onClose}>Done</button>
               </div>
@@ -306,7 +442,10 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                               }}>
                               <img src={userProfileImg} alt={p.name} className="doc-name-dropdown-avatar" />
                               <div className="doc-name-dropdown-info">
-                                <span className="doc-name-dropdown-name">{p.name}</span>
+                                <span className="doc-name-dropdown-name">
+                                  {p.name}
+                                  {(p.openCreditTotal ?? 0) > 0 && <span className="pay-credit-badge" style={{ marginLeft: 6 }}>{formatRupees(p.openCreditTotal!)} credit</span>}
+                                </span>
                                 <span className="doc-name-dropdown-specialties">{p.phoneNumber}</span>
                               </div>
                             </li>
@@ -322,7 +461,7 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                 <div className="sch-form-row">
                   <FormField as="select" label="Gender" showRequired={false} value={patientGender} options={[{ label: 'Male', value: 'male' }, { label: 'Female', value: 'female' }]} disabled={!!selectedPatient} onChange={e => !selectedPatient && setPatientGender((e.target as HTMLSelectElement).value)} />
                   <div ref={ageFieldRef}>
-                    <FormField label="Age" placeholder={selectedPatient ? '—' : 'Enter age'} type="number" min={0} max={MAX_AGE} step="any" inputMode="decimal" title="Years, or years.months (0.8 = 8 months)" showRequired={false} value={patientAge} error={ageError} readOnly={!!selectedPatient} onChange={e => !selectedPatient && setPatientAge((e.target as HTMLInputElement).value)} />
+                    <FormField label="Age" placeholder={selectedPatient ? '—' : 'Enter age'} type="number" min={0} max={MAX_AGE} step="any" inputMode="decimal" title="Years, or years.months (0.8 = 8 months)" hint={selectedPatient ? undefined : 'e.g. 0.8 = 8 months, 2.7 = 2y 7m'} showRequired={false} value={patientAge} error={ageError} readOnly={!!selectedPatient} onChange={e => !selectedPatient && setPatientAge((e.target as HTMLInputElement).value)} />
                   </div>
                 </div>
                 <h3 className="sch-section-title">Doctor Assign</h3>
@@ -431,6 +570,99 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                     </div>
                   </div>
                 )}
+                {unconfirmedOn && selectedSession && (
+                  <div className="sch-unconf" style={{ marginTop: 20 }}>
+                    {existingUnconf ? (
+                      <div className="sch-unconf-banner" role="status">
+                        {existingUnconf.patient.name} has an unconfirmed booking for this session (added {timeAgo(existingUnconf.createdAt)}). Submit confirms it and gives the next token.
+                      </div>
+                    ) : (
+                      <>
+                        <h3 className="sch-section-title" style={{ marginBottom: 4 }}>Booking type</h3>
+                        <div className="sch-unconf-choice" role="radiogroup" aria-label="Booking type">
+                          <button type="button" role="radio" aria-checked={!unconfMode}
+                            className={`sch-unconf-card${!unconfMode ? ' on' : ''}`} onClick={() => setUnconfMode(false)}>
+                            <span className={`sch-radio ${!unconfMode ? 'checked' : ''}`} />
+                            <span className="sch-unconf-card-text">
+                              <strong>Confirmed booking</strong>
+                              <span>Assigns the next available token now</span>
+                            </span>
+                          </button>
+                          <button type="button" role="radio" aria-checked={unconfMode} disabled={sessionEnded}
+                            className={`sch-unconf-card sch-unconf-card--maybe${unconfMode ? ' on' : ''}${sessionEnded ? ' sch-unconf-card--off' : ''}`}
+                            onClick={() => { if (!sessionEnded) setUnconfMode(true) }}>
+                            <span className={`sch-radio ${unconfMode ? 'checked' : ''}`} />
+                            <span className="sch-unconf-card-text">
+                              <strong>Unconfirmed booking</strong>
+                              <span>{sessionEnded ? 'Not available: this session has ended for today' : 'No token yet. Confirm with the patient on the day of the visit'}</span>
+                            </span>
+                          </button>
+                        </div>
+                        {sessionEnded && (
+                          <p className="sch-unconf-hint">This session has ended. You can still book a confirmed token, or pick another day for an unconfirmed booking.</p>
+                        )}
+                        {unconfMode && (
+                          <input
+                            className="sch-unconf-note"
+                            maxLength={UNCONFIRMED_NOTE_MAX}
+                            placeholder="Note (optional), e.g. will call after 10am"
+                            value={unconfNote}
+                            onChange={e => setUnconfNote(e.target.value)}
+                          />
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+                {canMarkPayment && !savingUnconf && (
+                  <div className="sch-pay">
+                    <h3 className="sch-section-title" style={{ marginBottom: 12 }}>
+                      Mark as paid <span className="pay-opt">(optional)</span>
+                    </h3>
+                    {credits.length > 0 && (
+                      <div className="sch-credit-banner" role="status">
+                        This patient has {formatRupees(credits.reduce((sum, c) => sum + c.creditRemaining, 0))} carried from an earlier visit.
+                      </div>
+                    )}
+                    <div className="sch-pay-fields">
+                        {credits.length > 0 && (
+                          <div className="pay-credit-list" role="radiogroup" aria-label="Carried credit">
+                            {credits.map(c => (
+                              <button key={c.appointmentId} type="button" role="radio" aria-checked={useCredit === c.appointmentId}
+                                className={`pay-choice${useCredit === c.appointmentId ? ' on' : ''}`}
+                                onClick={() => setUseCredit(cur => (cur === c.appointmentId ? null : c.appointmentId))}>
+                                <strong>Use carried {formatRupees(c.creditRemaining)}</strong>
+                                <span>From {tokenDateLabel(c)}{c.doctor?.name ? ` · ${c.doctor.name}` : ''}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {useCredit && <span className="pay-pop-label" style={{ margin: 0 }}>If the fee is more, the rest was paid by <span className="pay-opt">(only if needed)</span></span>}
+                        <div className="pay-methods" role="radiogroup" aria-label="Payment method">
+                          {PAYMENT_METHODS.map(m => (
+                            <button
+                              key={m}
+                              type="button"
+                              role="radio"
+                              aria-checked={payMethod === m}
+                              className={`pay-method${payMethod === m ? ' on' : ''}`}
+                              onClick={() => setPayMethod(cur => (cur === m ? null : m))}
+                            >{methodLabel(m)}</button>
+                          ))}
+                        </div>
+                        <textarea
+                          className="pay-note-input"
+                          rows={2}
+                          maxLength={PAYMENT_NOTE_MAX}
+                          placeholder="Note (optional), e.g. paid with medicine bill"
+                          aria-label="Payment note"
+                          value={payNote}
+                          disabled={!payMethod && !useCredit}
+                          onChange={e => setPayNote(e.target.value)}
+                        />
+                      </div>
+                  </div>
+                )}
                 <div />
               </div>
             </div>
@@ -443,7 +675,8 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                 const stop = new Date(selectedDate); stop.setHours(h, m, 0, 0)
                 return new Date() > stop
               })() : false
-              const noTokens = activeSchedule && !isStaffRole ? activeSchedule.remainingTokenCount === 0 : false
+              // An unconfirmed booking doesn't use a token, so a full session is fine for it
+              const noTokens = activeSchedule && !isStaffRole && !savingUnconf ? activeSchedule.remainingTokenCount === 0 : false
               const blockReason = isExpired ? 'Session time has passed' : noTokens ? 'No tokens left' : null
               return (
                 <>
@@ -455,8 +688,8 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                   )}
                   <div className="ip-actions" style={{ padding: '16px 24px' }}>
                     <button className="ip-btn ip-cancel" onClick={onClose}>Cancel</button>
-                    <button className="ip-btn ip-submit" onClick={handleSubmit} disabled={submitLoading || !/^[6-9]\d{9}$/.test(patientPhone.trim()) || !patientName.trim() || !!ageError || !selectedDoctor || !selectedSession || !!blockReason}>
-                      {submitLoading ? 'Submitting...' : 'Submit'}
+                    <button className={`ip-btn ip-submit${savingUnconf ? ' sch-unconf-btn' : ''}`} onClick={handleSubmit} disabled={submitLoading || !/^[6-9]\d{9}$/.test(patientPhone.trim()) || !patientName.trim() || !!ageError || !selectedDoctor || !selectedSession || !!blockReason}>
+                      {submitLoading ? (savingUnconf ? 'Saving...' : 'Submitting...') : savingUnconf ? 'Save as unconfirmed' : existingUnconf ? 'Confirm token' : 'Submit'}
                     </button>
                   </div>
                 </>
@@ -473,7 +706,8 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
 // by remounting it under a new key.
 const ScheduleAppointmentModal: FC<ScheduleAppointmentModalProps> = props => {
   const [formKey, setFormKey] = useState(0)
-  return <ScheduleAppointmentForm key={formKey} {...props} onNext={() => setFormKey(k => k + 1)} />
+  // The pre-selected patient is only for the first booking; "Next" starts blank
+  return <ScheduleAppointmentForm key={formKey} {...props} initialPatient={formKey === 0 ? props.initialPatient : undefined} onNext={() => setFormKey(k => k + 1)} />
 }
 
 export default ScheduleAppointmentModal

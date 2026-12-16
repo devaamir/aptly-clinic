@@ -10,6 +10,8 @@ import LeaveManagement from './LeaveManagement'
 import Modal from '../components/Modal'
 import { switchContext, getContexts } from '../services/api'
 import { useAppContext } from '../context/AppContext'
+import { useFeatures } from '../context/FeaturesContext'
+import type { FeatureKey } from '../features'
 import queueIcon from '../assets/icons/quemanagment-icon.svg'
 import appointmentIcon from '../assets/icons/appointment-icon.svg'
 import leaveIcon from '../assets/icons/leave-managment.svg'
@@ -19,6 +21,7 @@ import notificationIcon from '../assets/icons/notification-icon.svg'
 import arrowDownIcon from '../assets/icons/arrow-down.svg'
 import navExpandIcon from '../assets/icons/nav-expand-icon.svg'
 import './Dashboard.css'
+import clinicPlaceholderImg from '../assets/icons/clinic-placeholder.svg'
 
 type ActivePage = 'Queue Management' | 'Appointments' | 'Schedule' | 'Leave Management' | 'Settings'
 
@@ -27,16 +30,26 @@ interface DoctorDashboardProps {
   onSwitchToDashboard: () => void
 }
 
-const navItems: { label: ActivePage; icon: string }[] = [
-  { label: 'Queue Management', icon: queueIcon },
-  { label: 'Appointments', icon: appointmentIcon },
-  { label: 'Schedule', icon: calendarIcon },
-  { label: 'Leave Management', icon: leaveIcon },
+const allNavItems: { label: ActivePage; icon: string; feature: FeatureKey }[] = [
+  { label: 'Queue Management', icon: queueIcon, feature: 'queue' },
+  { label: 'Appointments', icon: appointmentIcon, feature: 'appointments' },
+  { label: 'Schedule', icon: calendarIcon, feature: 'doctors.schedules' },
+  { label: 'Leave Management', icon: leaveIcon, feature: 'leave' },
 ]
 
 const DoctorDashboard: FC<DoctorDashboardProps> = ({ onSwitchProfile, onSwitchToDashboard }) => {
   const { activeContext, activeDoctor, contexts, setTokens, setActiveContext, setActiveDoctor, setContexts, logout } = useAppContext()
-  const [activePage, setActivePage] = useState<ActivePage>('Queue Management')
+  const { isEnabled } = useFeatures()
+  const navItems = allNavItems.filter(i => isEnabled(i.feature))
+  const firstPage: ActivePage = navItems[0]?.label ?? 'Settings'
+  const [activePage, setActivePage] = useState<ActivePage>(firstPage)
+
+  // The page in use was switched off for this clinic — move to one that's still on.
+  const activeFeature = allNavItems.find(i => i.label === activePage)?.feature
+  const activePageOff = !!activeFeature && !isEnabled(activeFeature)
+  useEffect(() => {
+    if (activePageOff) setActivePage(firstPage)
+  }, [activePageOff, firstPage])
   const [showProfileMenu, setShowProfileMenu] = useState(false)
   const profileMenuRef = useRef<HTMLDivElement>(null)
 
@@ -108,7 +121,7 @@ const DoctorDashboard: FC<DoctorDashboardProps> = ({ onSwitchProfile, onSwitchTo
               <div style={{ position: 'relative' }} ref={profileMenuRef}>
                 <div className="topbar-profile" style={{ cursor: 'pointer' }} onClick={() => setShowProfileMenu(p => !p)}>
                   <img
-                    src={activeDoctor?.profilePicture || activeContext?.medicalCenter.profilePicture || 'https://i.pravatar.cc/32?img=20'}
+                    src={activeDoctor?.profilePicture || activeContext?.medicalCenter.profilePicture || clinicPlaceholderImg}
                     alt="profile"
                     className="topbar-avatar"
                   />
@@ -133,12 +146,12 @@ const DoctorDashboard: FC<DoctorDashboardProps> = ({ onSwitchProfile, onSwitchTo
                             id: c.medicalCenter.id,
                             name: c.medicalCenter.name,
                             role: c.role,
-                            avatar: c.medicalCenter.profilePicture || `https://i.pravatar.cc/32?u=${c.medicalCenter.id}`
+                            avatar: c.medicalCenter.profilePicture || clinicPlaceholderImg
                           })
                         }}
                       >
                         <img
-                          src={c.medicalCenter.profilePicture || `https://i.pravatar.cc/32?u=${c.medicalCenter.id}`}
+                          src={c.medicalCenter.profilePicture || clinicPlaceholderImg}
                           alt={c.medicalCenter.name}
                           className="profile-menu-avatar"
                         />
@@ -160,10 +173,10 @@ const DoctorDashboard: FC<DoctorDashboardProps> = ({ onSwitchProfile, onSwitchTo
           </div>
           <div className="topbar-divider" />
 
-          {activePage === 'Queue Management' && <QueueManagement />}
-          {activePage === 'Appointments' && <Appointments />}
-          {activePage === 'Schedule' && <DoctorSchedulePage />}
-          {activePage === 'Leave Management' && <LeaveManagement />}
+          {!activePageOff && activePage === 'Queue Management' && <QueueManagement />}
+          {!activePageOff && activePage === 'Appointments' && <Appointments />}
+          {!activePageOff && activePage === 'Schedule' && <DoctorSchedulePage />}
+          {!activePageOff && activePage === 'Leave Management' && <LeaveManagement />}
           {activePage === 'Settings' && <DoctorSettings />}
         </main>
       </div>

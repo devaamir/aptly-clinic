@@ -386,3 +386,13 @@
     gap: 8px;
   }
 }
+
+/* Open 24 hours switch */
+.cc-switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; font-weight: 500; color: #0A0A0A; font-family: 'Manrope', sans-serif; align-self: flex-start; position: relative; }
+.cc-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+.cc-switch-track { width: 36px; height: 20px; border-radius: 999px; background: #D0D5DD; position: relative; transition: background 0.15s; flex-shrink: 0; }
+.cc-switch-track span { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,0.2); transition: transform 0.15s; }
+.cc-switch input:checked + .cc-switch-track { background: #418EFD; }
+.cc-switch input:checked + .cc-switch-track span { transform: translateX(16px); }
+.cc-switch input:focus-visible + .cc-switch-track { outline: 2px solid #418EFD; outline-offset: 2px; }
+.cc-hint { font-size: 12px; color: #636A79; font-family: 'Manrope', sans-serif; margin-top: 4px; }
