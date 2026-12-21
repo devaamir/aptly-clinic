@@ -67,6 +67,8 @@ const Patients: FC = () => {
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null)
   const [scheduleFor, setScheduleFor] = useState<Patient | null>(null)
+  // Set when Schedule Appointment opens from a history row's "Book follow-up"
+  const [followUpOf, setFollowUpOf] = useState<string | null>(null)
   const [historyKey, setHistoryKey] = useState(0)
   const { isEnabled } = useFeatures()
   const bookingOn = isEnabled('booking')
@@ -220,6 +222,7 @@ const Patients: FC = () => {
               patientName={selectedPatient.name}
               reloadKey={historyKey}
               onSchedule={bookingOn ? () => setScheduleFor(selectedPatient) : undefined}
+              onFollowUp={bookingOn ? id => { setFollowUpOf(id); setScheduleFor(selectedPatient) } : undefined}
             />
           ) : bookingOn && (
             <div style={{ padding: '16px 0 0' }}>
@@ -234,7 +237,8 @@ const Patients: FC = () => {
       {scheduleFor && (
         <ScheduleAppointmentModal
           initialPatient={scheduleFor.api}
-          onClose={() => setScheduleFor(null)}
+          followUpOf={followUpOf ?? undefined}
+          onClose={() => { setScheduleFor(null); setFollowUpOf(null) }}
           onCreated={() => { setHistoryKey(k => k + 1); fetchPatients() }}
         />
       )}

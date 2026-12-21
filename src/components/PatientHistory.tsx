@@ -7,8 +7,6 @@ import { useFeatures } from '../context/FeaturesContext'
 import { cancelReasonLabel, formatRupees, isFreeFollowUp, isPaid, isRefunded, methodLabel, openCredit } from '../utils/payment'
 import PaymentToggle from './PaymentToggle'
 import Toast from './Toast'
-import FollowUpModal from './FollowUpModal'
-import type { FollowUpSource } from './FollowUpModal'
 import FollowUpTag from './FollowUpTag'
 import MoveTag from './MoveTag'
 import { moveLinkFull } from '../utils/move'
@@ -76,12 +74,12 @@ interface Props {
   onSchedule?: () => void
   /** Bump to reload (e.g. after booking from the empty state) */
   reloadKey?: number
-  /** For the follow-up sheet title */
   patientName?: string
+  /** Book a follow-up of this appointment (opens Schedule Appointment on its Follow-up tab) */
+  onFollowUp?: (appointmentId: string) => void
 }
 
-const PatientHistory: FC<Props> = ({ patientId, onSchedule, reloadKey = 0, patientName = 'Patient' }) => {
-  const [followUpFrom, setFollowUpFrom] = useState<FollowUpSource | null>(null)
+const PatientHistory: FC<Props> = ({ patientId, onSchedule, reloadKey = 0, patientName = 'Patient', onFollowUp }) => {
   const { canMark } = usePaymentPermission()
   const { isEnabled } = useFeatures()
   const paymentsOn = isEnabled('payments')
@@ -297,11 +295,8 @@ const PatientHistory: FC<Props> = ({ patientId, onSchedule, reloadKey = 0, patie
                         </dd></div>
                       )}
                     </dl>
-                    {followUpsOn && (a.tokenStatus === 'done' || a.tokenStatus === 'ongoing') && a.doctor && (
-                      <button type="button" className="ph-fu-btn" onClick={() => setFollowUpFrom({
-                        appointmentId: a.id, tokenNumber: a.tokenNumber, appointmentDate: a.appointmentDate,
-                        patientName, doctorId: a.doctor.id, doctorName: a.doctor.name,
-                      })}>+ Book follow-up</button>
+                    {followUpsOn && onFollowUp && (a.tokenStatus === 'done' || a.tokenStatus === 'ongoing') && a.doctor && (
+                      <button type="button" className="ph-fu-btn" onClick={() => onFollowUp(a.id)}>+ Book follow-up</button>
                     )}
                     {paymentsOn && a.paymentStatus !== undefined && (
                       <div className="ph-pay-detail">
@@ -332,17 +327,6 @@ const PatientHistory: FC<Props> = ({ patientId, onSchedule, reloadKey = 0, patie
       )}
 
       {toast && <Toast message={toast} onClose={() => setToast(null)} />}
-      {followUpFrom && (
-        <FollowUpModal
-          source={followUpFrom}
-          onClose={() => setFollowUpFrom(null)}
-          onCreated={created => {
-            setFollowUpFrom(null)
-            setToast(`Follow-up booked: Token ${String(created.tokenNumber).padStart(2, '0')}, ${shortDate(created.appointmentDate)} · ${created.doctor.name}${created.followUpFee === 0 ? ' (free)' : ''}`)
-            load(1)
-          }}
-        />
-      )}
     </section>
   )
 }

@@ -1,4 +1,4 @@
-.fu { width: 480px; max-width: calc(100vw - 32px); font-family: 'Manrope', sans-serif; color: #1C1E22; display: flex; flex-direction: column; max-height: calc(100dvh - 48px); }
+.fu { width: 480px; max-width: calc(100vw - 32px); font-family: 'Manrope', sans-serif; color: #1C1E22; display: flex; flex-direction: column; }
 .fu-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 24px 12px; }
 .fu-title { margin: 0; font-size: 20px; font-weight: 600; color: #1A1D1F; }
 .fu-sub { margin: 4px 0 0; font-size: 13px; color: #636A79; }

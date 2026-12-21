@@ -457,7 +457,7 @@ const DoctorSchedules: FC<{ embedded?: boolean }> = ({ embedded = false }) => {
               <button className="ds-modal-close" onClick={closeEdit}>✕</button>
             </div>
 
-            <div className="ds-modal-body">
+            <div className="ds-modal-body modal-body-scroll">
               {editError && <div className="ds-error">{editError}</div>}
 
               {confirm ? (

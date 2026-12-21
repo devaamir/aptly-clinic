@@ -7,12 +7,16 @@ import PrintSettingsPanel from './PrintSettingsPanel'
 import { printPrescription, opSheetFromAppointment } from '../utils/prescriptionPrint'
 import { usePrintSettings } from '../hooks/usePrintSettings'
 import { usePaymentPermission } from '../hooks/usePaymentPermission'
+import { useFeeEditPermission } from '../hooks/useFeeEditPermission'
 import { useFeatures } from '../context/FeaturesContext'
 import { useAppContext } from '../context/AppContext'
-import { searchPatients, getDoctors, getDoctorSchedule, createAppointment, createPatient, getPaymentCredits, updateAppointmentPayment, getUnconfirmedBookings, createUnconfirmedBooking, confirmUnconfirmedBooking } from '../services/api'
-import type { PaymentCredit, PaymentMethod, UnconfirmedBooking } from '../services/types'
+import { searchPatients, getDoctors, getDoctorSchedule, createAppointment, createPatient, getPaymentCredits, updateAppointmentPayment, getUnconfirmedBookings, createUnconfirmedBooking, confirmUnconfirmedBooking, createFollowUp, getFollowUpQuote, rescheduleAppointment } from '../services/api'
+import type { FollowUpQuote, PatientHistoryAppointment, PaymentCredit, PaymentMethod, UnconfirmedBooking } from '../services/types'
+import FollowUpVisitPicker, { clearFollowUpVisitCache, dueFollowUp, fuDay, fuShort } from './FollowUpVisitPicker'
+import { ageShortFromDob } from '../utils/patient'
+import './ScheduleFollowUp.css'
 import { UNCONFIRMED_NOTE_MAX, parseUnconfirmedError, timeAgo, dayLabel, sessionLabel } from '../utils/unconfirmed'
-import { PAYMENT_METHODS, PAYMENT_NOTE_MAX, formatRupees, isPaid, methodLabel, paidAmountLabel, paymentErrorMessage, pickPayment, tokenDateLabel } from '../utils/payment'
+import { FEE_REASON_MAX, apiErrorCode, parseFee, PAYMENT_METHODS, PAYMENT_NOTE_MAX, formatRupees, isPaid, methodLabel, paidAmountLabel, paymentErrorMessage, pickPayment, tokenDateLabel } from '../utils/payment'
 import type { Patient, AppointmentDoctor, DoctorSchedule, CreatedAppointment, CreatePatientRequest } from '../services/api'
 import { AGE_INPUT_ERROR, MAX_AGE, ageInputFromDob, dobFromAgeInput, parseAgeInput } from '../utils/patient'
 import calendarIcon from '../assets/icons/calendar.svg'
@@ -22,6 +26,7 @@ import userProfileImg from '../assets/images/user-profile.png'
 import '../pages/Appointments.css'
 import './PaymentToggle.css'
 import './UnconfirmedPanel.css'
+import { bookableDoctors } from '../utils/doctor'
 
 const to12h = (t: string) => {
   const [h, m] = t.slice(0, 5).split(':').map(Number)
@@ -38,6 +43,10 @@ interface ScheduleAppointmentModalProps {
   onUnconfirmedSaved?: () => void
   /** Patient to pre-select (e.g. from Patient Details); the user can still clear it */
   initialPatient?: Patient
+  /** Open on the Follow-up tab for this earlier appointment (its visit is picked) */
+  followUpOf?: string
+  /** Phone to start with when the patient record isn't at hand (the follow-up tab picks the patient) */
+  initialPhone?: string
 }
 
 interface ScheduleAppointmentFormProps extends ScheduleAppointmentModalProps {
@@ -45,7 +54,7 @@ interface ScheduleAppointmentFormProps extends ScheduleAppointmentModalProps {
   onNext: () => void
 }
 
-const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoctorId, initialPatient, onClose, onCreated, onUnconfirmedSaved, onNext }) => {
+const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoctorId, initialPatient, followUpOf, initialPhone, onClose, onCreated, onUnconfirmedSaved, onNext }) => {
   const { activeContext, activeDoctor, specialties: contextSpecialties } = useAppContext()
   const isDoctor = activeContext?.role?.toLowerCase() === 'doctor'
   const specialties = activeContext?.medicalCenter?.specialties?.length
@@ -58,7 +67,7 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
   const [selectedSession, setSelectedSession] = useState<string | null>(null)
   const [submitted, setSubmitted] = useState(false)
   const [patientName, setPatientName] = useState(initialPatient?.name ?? '')
-  const [patientPhone, setPatientPhone] = useState(initialPatient?.phoneNumber ?? '')
+  const [patientPhone, setPatientPhone] = useState(initialPatient?.phoneNumber ?? initialPhone ?? '')
   const [patientGender, setPatientGender] = useState(initialPatient?.gender ?? '')
   const [patientDob, setPatientDob] = useState(initialPatient?.dateOfBirth ?? '') // kept for backend; not shown in UI
   const [patientAge, setPatientAge] = useState(() => initialPatient ? ageInputFromDob(initialPatient.dateOfBirth) : '') // shown in UI; converted to DOB on submit
@@ -78,7 +87,7 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
   useEffect(() => {
     // Doctors book only for themselves; the dropdown is hidden for them
     if (isDoctor) return
-    getDoctors(activeContext?.medicalCenter.id).then(res => { if (res.success) setClinicDoctors(res.data) }).catch(() => { })
+    getDoctors(activeContext?.medicalCenter.id).then(res => { if (res.success) setClinicDoctors(bookableDoctors(res.data)) }).catch(() => { })
   }, [activeContext?.medicalCenter.id, isDoctor])
 
   // Existing-patient list under the phone field. Hidden when the phone field
@@ -86,18 +95,53 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
   // number), shown again when the phone field is focused/clicked.
   const [phoneDropdownOpen, setPhoneDropdownOpen] = useState(false)
 
+  // The number the last search finished for (follow-up tab: "no patient with this number")
+  const [phoneSearchedFor, setPhoneSearchedFor] = useState('')
   useEffect(() => {
     if (phoneSearchTimer.current) clearTimeout(phoneSearchTimer.current)
     if (!patientPhone.trim()) { setPhoneResults([]); return }
     phoneSearchTimer.current = setTimeout(() => {
       setPhoneSearchLoading(true)
       searchPatients(patientPhone)
-        .then(res => { if (res.success) setPhoneResults(res.data) })
+        .then(res => { if (res.success) { setPhoneResults(res.data); setPhoneSearchedFor(patientPhone) } })
         .catch(() => { })
         .finally(() => setPhoneSearchLoading(false))
     }, 350)
     return () => { if (phoneSearchTimer.current) clearTimeout(phoneSearchTimer.current) }
   }, [patientPhone])
+
+  // ---------- Visit type: new consultation or follow-up ----------
+  const { isEnabled: featureOn } = useFeatures()
+  const followUpsOn = featureOn('followUps')
+  const rescheduleOn = featureOn('appointments.reschedule')
+  const [visitType, setVisitType] = useState<'new' | 'followup'>(followUpOf ? 'followup' : 'new')
+  const isFollowUp = followUpsOn && visitType === 'followup'
+  // Patients on this exact number (the search also matches partial numbers)
+  const phoneValid = /^[6-9]\d{9}$/.test(patientPhone.trim())
+  // Only patients with a seen visit can have a follow-up (visitCount missing on older servers: keep them)
+  const fuPatients = isFollowUp && phoneValid ? phoneResults.filter(p => p.phoneNumber === patientPhone && (p.visitCount == null || p.visitCount > 0)) : []
+  const fuNoPatient = isFollowUp && phoneValid && !phoneSearchLoading && phoneSearchedFor === patientPhone && fuPatients.length === 0
+  const [fuVisit, setFuVisit] = useState<PatientHistoryAppointment | null>(null)
+  const [fuQuote, setFuQuote] = useState<FollowUpQuote | null>(null)
+  const [fuQuoteError, setFuQuoteError] = useState<string | null>(null)
+
+  const pickPatient = (p: Patient) => {
+    setSelectedPatient(p)
+    setPatientPhone(p.phoneNumber)
+    setPatientName(p.name)
+    setPatientGender(p.gender ?? '')
+    setPatientDob(p.dateOfBirth ?? '')
+    setPatientAge(ageInputFromDob(p.dateOfBirth))
+  }
+  // Follow-up tab: one patient on the number is picked straight away; with several, the desk picks
+  // from the list under the phone field. A picked patient who can't have a follow-up is cleared.
+  useEffect(() => {
+    if (!isFollowUp || fuPatients.length === 0) return
+    if (selectedPatient && fuPatients.some(p => p.id === selectedPatient.id)) return
+    if (fuPatients.length === 1) pickPatient(fuPatients[0])
+    else if (selectedPatient) { setSelectedPatient(null); setPatientName('') }
+  }, [isFollowUp, fuPatients.map(p => p.id).join(','), selectedPatient?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!isFollowUp || !selectedPatient) setFuVisit(null) }, [isFollowUp, selectedPatient?.id])
 
   useEffect(() => {
     if (!selectedDoctor || !activeContext) { setDoctorSchedules([]); return }
@@ -157,6 +201,8 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
   const creditsOn = isEnabled('payments.credits')
   const [payMethod, setPayMethod] = useState<PaymentMethod | null>(null)
   const [payNote, setPayNote] = useState('')
+  // Pay later books the token unpaid; Pay now offers method + note
+  const [payWhen, setPayWhen] = useState<'now' | 'later'>('now')
   const [paymentError, setPaymentError] = useState<string | null>(null)
   // The selected patient's carried credits (money from a cancelled visit). The oldest is picked by
   // default, since the patient has already paid; payMethod is then only for any extra.
@@ -176,7 +222,8 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
   }, [selectedPatient?.id, canMarkPayment, creditsOn]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Unconfirmed bookings ("I'll call on the day"): no token, doesn't use the limit. Opt-in per clinic.
-  const unconfirmedOn = isEnabled('booking.unconfirmed')
+  // Not offered for follow-ups: a follow-up is always a confirmed token
+  const unconfirmedOn = isEnabled('booking.unconfirmed') && !isFollowUp
   const [unconfMode, setUnconfMode] = useState(false)
   const [unconfNote, setUnconfNote] = useState('')
   const [savedUnconf, setSavedUnconf] = useState<UnconfirmedBooking | null>(null)
@@ -192,7 +239,98 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
       .catch(() => { /* booking works without it */ })
     return () => { stale = true }
   }, [unconfirmedOn, selectedPatient?.id, selectedSession, selectedDateYmd])
-  const savingUnconf = unconfMode && !existingUnconf
+  const savingUnconf = unconfirmedOn && unconfMode && !existingUnconf
+
+  // Follow-up already booked from the picked visit: the desk sees it straight away. Picking
+  // another date moves it (reschedule); the same date means there's nothing to book.
+  const fuDue = isFollowUp && fuVisit ? dueFollowUp(fuVisit) : null
+  const fuAlreadyBooked = !!fuDue && (fuDue.tokenStatus === 'ongoing' || fuDue.appointmentDate === selectedDateYmd || !rescheduleOn)
+  const fuMoving = !!fuDue && !fuAlreadyBooked
+  const sameDoctorAsVisit = !!fuVisit && selectedDoctor === fuVisit.doctor.id
+
+  const chooseVisit = (v: PatientHistoryAppointment | null) => {
+    setFuVisit(v)
+    if (!v) return
+    // Same doctor as the earlier visit by default (doctor logins always book for themselves)
+    if (!isDoctor && v.doctor.id !== selectedDoctor) { setSelectedSpecialty(''); setSelectedDoctor(v.doctor.id); setSelectedSession(null) }
+    const due = dueFollowUp(v)
+    if (due) { setSelectedDate(new Date(`${due.appointmentDate}T00:00:00`).toDateString()); setSelectedSession(null) }
+  }
+
+  // What this follow-up costs on the picked date and doctor (the server decides)
+  const fuDoctorId = isDoctor ? activeDoctor?.id ?? '' : selectedDoctor
+  useEffect(() => {
+    setFuQuote(null); setFuQuoteError(null)
+    if (!isFollowUp || !fuVisit || !fuDoctorId) return
+    let stale = false
+    getFollowUpQuote(fuVisit.id, selectedDateYmd, fuDoctorId !== fuVisit.doctor.id ? fuDoctorId : undefined)
+      .then(r => { if (!stale && r.success) setFuQuote(r.data) })
+      .catch(err => {
+        if (stale) return
+        setFuQuoteError((err as { response?: { data?: { message?: string } } })?.response?.data?.message ?? "Couldn't work out the fee. Check your connection.")
+      })
+    return () => { stale = true }
+  }, [isFollowUp, fuVisit?.id, fuDoctorId, selectedDateYmd]) // eslint-disable-line react-hooks/exhaustive-deps
+  const consultFee = clinicDoctors.find(d => d.id === selectedDoctor)?.consultationFee
+
+  // Change the fee for this booking only (switch payments.editFee, and the person is allowed).
+  // New consultation: the consultation fee. Follow-up: the quoted follow-up fee. Same rule for both.
+  // Not for confirming an unconfirmed booking, saving one as not confirmed, or moving a follow-up.
+  const { canEditFee, refresh: refreshFeeEdit } = useFeeEditPermission()
+  const canEditFeeHere = canEditFee && isEnabled('payments') && !savingUnconf && !existingUnconf && (isFollowUp
+    ? !!fuVisit && !fuAlreadyBooked && !fuMoving && !!fuQuote
+    : !!selectedDoctor)
+  const baseFee = isFollowUp ? fuQuote?.fee ?? null : consultFee ?? null
+  const [feeEditOpen, setFeeEditOpen] = useState(false)
+  const [feeInput, setFeeInput] = useState('')
+  const [feeReason, setFeeReason] = useState('')
+  const closeFeeEdit = () => { setFeeEditOpen(false); setFeeInput(''); setFeeReason('') }
+  // Another doctor, visit or visit type has another fee: start again
+  useEffect(() => { closeFeeEdit() }, [selectedDoctor, isFollowUp, fuVisit?.id])
+  const editingFee = canEditFeeHere && feeEditOpen
+  const editedFee = editingFee ? parseFee(feeInput) : null
+  const feeInvalid = editingFee && feeInput.trim() !== '' && editedFee == null
+  // Sent only when it really differs from the usual fee
+  const feeOverride = editedFee != null && editedFee !== baseFee ? editedFee : null
+
+  const fuFree = isFollowUp && !fuMoving && (feeOverride ?? fuQuote?.fee) === 0
+  const fuFeeText = feeOverride != null ? formatRupees(feeOverride)
+    : fuQuote ? (fuQuote.fee == null ? 'No fee set' : formatRupees(fuQuote.fee)) : fuQuoteError ? '—' : '…'
+  const shownFee = feeOverride ?? consultFee
+  const feeHead = (
+    <div className="sch-fee-head">
+      <span>{isFollowUp ? 'Follow-up fee' : 'Consultation fee'}</span>
+      <span className="sch-fee-amount">
+        {isFollowUp
+          ? <span>{fuFeeText}</span>
+          : shownFee != null && (shownFee > 0 || feeOverride != null) && <span>{formatRupees(shownFee)}</span>}
+        {canEditFeeHere && !feeEditOpen && (
+          <button type="button" className="pay-link" onClick={() => { setFeeEditOpen(true); setFeeInput(baseFee != null ? String(baseFee) : '') }}>Edit</button>
+        )}
+      </span>
+    </div>
+  )
+  const feeEditor = editingFee && (
+    <div className="sch-fee-body">
+      <div className="pay-fee-fields">
+        <label>Fee (₹)
+          <input type="number" inputMode="numeric" min={0} step={1} value={feeInput} autoFocus
+            onChange={e => setFeeInput(e.target.value)} aria-invalid={feeInvalid} />
+        </label>
+        <label><span>Reason <span className="pay-opt">(optional)</span></span>
+          <input type="text" maxLength={FEE_REASON_MAX} value={feeReason} placeholder={isFollowUp ? 'e.g. Senior citizen' : 'e.g. Staff family'} onChange={e => setFeeReason(e.target.value)} />
+        </label>
+      </div>
+      <p className="sch-pay-hint">
+        {feeInvalid ? 'Enter a whole amount from ₹0 to ₹1,00,000.'
+          : isFollowUp ? "For this follow-up only. Enter 0 to make it free. The clinic's follow-up rules don't change."
+            : "For this visit only. The doctor's usual fee doesn't change."}{' '}
+        <button type="button" className="pay-link" onClick={closeFeeEdit}>{isFollowUp ? 'Use quoted fee' : 'Use usual fee'}</button>
+      </p>
+    </div>
+  )
+  // The payment card with Pay now / Pay later (a follow-up's fee shows in its header)
+  const showPayForm = canMarkPayment && !savingUnconf && (!isFollowUp || (!!fuVisit && !fuAlreadyBooked && !fuMoving && !fuFree))
 
   // "0.8" = 8 months, "1.6" = 1 year 6 months (see parseAgeInput)
   const parsedAge = patientAge.trim() === '' ? null : parseAgeInput(patientAge)
@@ -202,6 +340,46 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
     if (!selectedSession || !selectedDate || !/^[6-9]\d{9}$/.test(patientPhone.trim()) || !patientName.trim() || ageError) return
     setSubmitLoading(true)
     setSubmitError(null)
+    if (isFollowUp) {
+      try {
+        if (!fuVisit || fuAlreadyBooked) return
+        let created: CreatedAppointment
+        if (fuMoving && fuDue) {
+          // Move the follow-up that's already booked; its fee and payment go with it
+          const r = await rescheduleAppointment(fuDue.id, { doctorScheduleId: selectedSession, appointmentDate: selectedDateYmd, reason: 'patient_request' })
+          if (!r.success) return
+          created = r.data.appointment
+        } else {
+          const r = await createFollowUp(fuVisit.id, {
+            appointmentDate: selectedDateYmd,
+            doctorScheduleId: selectedSession,
+            ...(fuDoctorId && fuDoctorId !== fuVisit.doctor.id ? { doctorId: fuDoctorId } : {}),
+            ...(feeOverride != null ? { fee: feeOverride, ...(feeReason.trim() ? { feeOverrideReason: feeReason.trim() } : {}) } : {}),
+          })
+          if (!r.success) return
+          created = r.data
+          // A free follow-up is never marked paid (the server refuses it)
+          if (canMarkPayment && !fuFree && (payMethod || useCredit)) {
+            try {
+              const pay = await updateAppointmentPayment(created.id, useCredit
+                ? { paymentStatus: 'paid', useCreditFrom: useCredit, ...(payMethod ? { paymentMethod: payMethod } : {}), paymentNote: payNote.trim() || null }
+                : { paymentStatus: 'paid', paymentMethod: payMethod!, paymentNote: payNote.trim() || null })
+              if (pay.success) created = { ...created, ...pickPayment(pay.data) }
+            } catch (err) {
+              setPaymentError(`Follow-up booked, but it was not marked paid: ${paymentErrorMessage(err)} You can mark it from the list.`)
+            }
+          }
+        }
+        clearFollowUpVisitCache()
+        setCreatedAppointment(created)
+        onCreated?.(created)
+        setSubmitted(true)
+      } catch (err: unknown) {
+        setSubmitError((err as { response?: { data?: { message?: string } } })?.response?.data?.message ?? 'Something went wrong. Please try again.')
+        if (apiErrorCode(err) === 'FEE_EDIT_NOT_ALLOWED') { closeFeeEdit(); refreshFeeEdit() }
+      } finally { setSubmitLoading(false) }
+      return
+    }
     try {
       let patientId = selectedPatient?.id
       if (!patientId) {
@@ -247,6 +425,7 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
           appointmentDate: selectedDateYmd,
           doctorScheduleId: selectedSession,
           patientId,
+          ...(feeOverride != null ? { fee: feeOverride, ...(feeReason.trim() ? { feeOverrideReason: feeReason.trim() } : {}) } : {}),
         })
       }
       if (res.success) {
@@ -273,6 +452,8 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message
         ?? 'Something went wrong. Please try again.'
       setSubmitError(message)
+      // Permission removed meanwhile: hide the fee edit and go back to the usual fee
+      if (apiErrorCode(err) === 'FEE_EDIT_NOT_ALLOWED') { closeFeeEdit(); refreshFeeEdit() }
     } finally { setSubmitLoading(false) }
   }
 
@@ -302,8 +483,8 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
       <div style={{ width: 564 }}>
         {savedUnconf ? (
           <div className="sch-unconf-done">
-            <h2>Saved as unconfirmed</h2>
-            <p>No token yet, and it doesn't use the token limit. When {savedUnconf.patient.name} calls on the day (or you call them), confirm it from the queue's Unconfirmed list to give the next token.</p>
+            <h2>Saved as not confirmed</h2>
+            <p>No token yet, and it doesn't use the token limit. When {savedUnconf.patient.name} calls on the day (or you call them), confirm it from the queue's Not confirmed list to give the next token.</p>
             <dl>
               <dt>Patient</dt><dd>{savedUnconf.patient.name} · +91 {savedUnconf.patient.phoneNumber}</dd>
               <dt>Doctor</dt><dd>{savedUnconf.doctor.name}</dd>
@@ -343,6 +524,9 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                   { label: 'Appointment Date', value: createdAppointment?.appointmentDate ?? '—' },
                   { label: 'Session', value: createdAppointment ? `${to12h(createdAppointment.schedule.startTime)} – ${to12h(createdAppointment.schedule.stopTime)}` : '—' },
                   { label: 'Doctor', value: createdAppointment?.doctor.name ?? '—' },
+                  ...(createdAppointment?.followUpOf
+                    ? [{ label: 'Follow-up of', value: `Token ${String(createdAppointment.followUpOf.tokenNumber).padStart(2, '0')} · ${fuDay(createdAppointment.followUpOf.appointmentDate)}${createdAppointment.followUpFee === 0 ? ' · free' : ''}` }]
+                    : []),
                   { label: 'Booked Date & Time', value: createdAppointment ? new Date(createdAppointment.createdAt).toLocaleString('en-US', { month: 'short', day: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—' },
                   ...(createdAppointment && isPaid(createdAppointment)
                     ? [{ label: 'Payment', value: ['Paid', paidAmountLabel(createdAppointment), (createdAppointment.creditAmount ?? 0) > 0 && createdAppointment.paymentMethod !== 'credit'
@@ -390,9 +574,25 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
             </div>
             <div className="sch-divider" />
             <div className="modal-body-scroll">
-              <div className="sch-body" style={{ marginBottom: selectedDoctor ? 32 : 62 }}>
-                <h3 className="sch-section-title">Patient Information</h3>
-                <div className="sch-form-row">
+              <div className={`sch-body${followUpsOn ? " sch-body--vt" : ""}`} style={{ marginBottom: selectedDoctor ? 32 : 62 }}>
+                {followUpsOn && (
+                  <div className="sch-vt-block">
+                    <div className="sch-vt" role="tablist" aria-label="Visit type">
+                      <button type="button" role="tab" aria-selected={visitType === 'new'} className={visitType === 'new' ? 'on' : ''}
+                        onClick={() => { setVisitType('new'); setSubmitError(null) }}>New consultation</button>
+                      <button type="button" role="tab" aria-selected={visitType === 'followup'} className={visitType === 'followup' ? 'on' : ''}
+                        onClick={() => { setVisitType('followup'); setSubmitError(null); setPhoneDropdownOpen(false) }}>Follow-up</button>
+                    </div>
+                    <p className="sch-vt-hint">
+                      {isFollowUp
+                        ? 'A follow-up continues an earlier appointment. Enter the patient’s number to pick it.'
+                        : 'A first visit, or a new problem. For a return visit, use Follow-up.'}
+                    </p>
+                  </div>
+                )}
+                <div className="sch-pi">
+                <h3 className="sch-section-title sch-pi-title">Patient Information</h3>
+                <div className={`sch-form-row${isFollowUp ? " sch-form-row--fu" : ""}`}>
                   <div className="form-field">
                     <label className="form-field-label">Phone Number<span className="form-field-required"> *</span></label>
                     <div className={`form-field-input-wrap${phoneError ? ' form-field-wrap--error' : ''}`} ref={phoneInputRef}>
@@ -421,13 +621,13 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                       {selectedPatient && <button className="doc-name-clear-btn" onMouseDown={() => { setSelectedPatient(null); setPatientPhone(''); setPatientName(''); setPatientGender(''); setPatientDob(''); setPatientAge(''); setPhoneResults([]); setPhoneError('') }}>✕</button>}
                     </div>
                     {phoneError && <span className="form-field-error-msg">{phoneError}</span>}
-                    {phoneDropdownOpen && phoneResults.length > 0 && phoneInputRef.current && (() => {
+                    {phoneDropdownOpen && (isFollowUp ? fuPatients : phoneResults).length > 0 && phoneInputRef.current && (() => {
                       const r = phoneInputRef.current!.getBoundingClientRect()
                       return (
                         <ul className="doc-name-dropdown" style={{ top: r.bottom + 4, left: r.left, width: r.width }}
                           // Keep focus on the phone input while clicking/scrolling the list
                           onMouseDown={e => e.preventDefault()}>
-                          {phoneResults.map(p => (
+                          {(isFollowUp ? fuPatients : phoneResults).map(p => (
                             <li key={p.id} className="doc-name-dropdown-item"
                               onMouseDown={() => {
                                 setSelectedPatient(p)
@@ -437,7 +637,8 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                                 setPatientDob(p.dateOfBirth ?? '')
                                 // Compute age from stored DOB for display (DOB may be missing)
                                 setPatientAge(ageInputFromDob(p.dateOfBirth))
-                                setPhoneResults([])
+                                // Follow-up keeps the list, so the desk can switch to another family member
+                                if (!isFollowUp) setPhoneResults([])
                                 setPhoneDropdownOpen(false)
                               }}>
                               <img src={userProfileImg} alt={p.name} className="doc-name-dropdown-avatar" />
@@ -446,7 +647,7 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                                   {p.name}
                                   {(p.openCreditTotal ?? 0) > 0 && <span className="pay-credit-badge" style={{ marginLeft: 6 }}>{formatRupees(p.openCreditTotal!)} credit</span>}
                                 </span>
-                                <span className="doc-name-dropdown-specialties">{p.phoneNumber}</span>
+                                <span className="doc-name-dropdown-specialties">{isFollowUp ? [p.gender ? p.gender.charAt(0).toUpperCase() : "", p.dateOfBirth ? ageShortFromDob(p.dateOfBirth) : "", p.phoneNumber].filter(Boolean).join(" · ") : p.phoneNumber}</span>
                               </div>
                             </li>
                           ))}
@@ -455,16 +656,67 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                     })()}
                   </div>
                   <div ref={nameFieldRef}>
-                    <FormField label="Name" placeholder="Enter name" value={patientName} readOnly={!!selectedPatient} onChange={e => !selectedPatient && setPatientName((e.target as HTMLInputElement).value)} onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); ageFieldRef.current?.querySelector('input')?.focus() } }} />
+                    {isFollowUp ? (
+                      <FormField label="Name" showRequired={false} placeholder="Found from the number" value={selectedPatient ? patientName : ''} readOnly
+                        hint={selectedPatient ? [selectedPatient.gender ? selectedPatient.gender.charAt(0).toUpperCase() : '', selectedPatient.dateOfBirth ? ageShortFromDob(selectedPatient.dateOfBirth) : ''].filter(Boolean).join(' · ') || undefined : undefined} />
+                    ) : (
+                      <FormField label="Name" placeholder="Enter name" value={patientName} readOnly={!!selectedPatient} onChange={e => !selectedPatient && setPatientName((e.target as HTMLInputElement).value)} onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); ageFieldRef.current?.querySelector('input')?.focus() } }} />
+                    )}
                   </div>
                 </div>
-                <div className="sch-form-row">
+                </div>
+                {isFollowUp && fuPatients.length > 1 && !selectedPatient && (
+                  <p className="sch-fu-sub sch-fu-section">{fuPatients.length} patients on this number. Pick one from the list under the phone field.</p>
+                )}
+                {fuNoPatient && (
+                  <div className="sch-fu-banner warn sch-fu-section">
+                    No patient with this number. A follow-up needs an earlier appointment.
+                    <button type="button" className="sch-fu-link" onClick={() => setVisitType('new')}>Book a new consultation instead</button>
+                  </div>
+                )}
+                {isFollowUp && selectedPatient && (
+                  <div className="sch-fu-section">
+                    <h3 className="sch-section-title">Follow-up for</h3>
+                    <FollowUpVisitPicker
+                      patientId={selectedPatient.id}
+                      patientName={selectedPatient.name}
+                      selectedId={fuVisit?.id ?? null}
+                      preferId={followUpOf}
+                      onSelect={chooseVisit}
+                      onNewConsultation={() => setVisitType('new')}
+                    />
+                    {fuVisit && (() => {
+                      if (fuDue && fuAlreadyBooked) return (
+                        <div className="sch-fu-banner info">
+                          <strong>Already booked{fuDue.tokenStatus === 'ongoing' ? ' and in the queue now' : ''}:</strong> token {String(fuDue.tokenNumber).padStart(2, '0')} on {fuDay(fuDue.appointmentDate)} with {fuDue.doctor.name}.
+                          {fuDue.tokenStatus !== 'ongoing' && (rescheduleOn ? ' Pick another date to move it.' : ' No need to book again.')}
+                        </div>
+                      )
+                      if (fuDue && fuMoving) return (
+                        <div className="sch-fu-banner info">
+                          Follow-up (token {String(fuDue.tokenNumber).padStart(2, '0')}) moves from <strong>{fuDay(fuDue.appointmentDate)}</strong> to <strong>{fuDay(selectedDateYmd)}</strong>. Tell the patient the new date.
+                        </div>
+                      )
+                      if (fuQuoteError) return <div className="sch-fu-banner warn">{fuQuoteError}</div>
+                      if (!fuQuote) return null
+                      if (fuQuote.fee === 0) return <div className="sch-fu-banner free"><strong>Free follow-up.</strong> {fuQuote.label}</div>
+                      if (fuQuote.whyNot === 'too_late' && fuQuote.lastFreeDate) return (
+                        <div className="sch-fu-banner warn">
+                          <strong>Free period ended on {fuDay(fuQuote.lastFreeDate)}.</strong> This follow-up is charged {fuQuote.fee != null ? formatRupees(fuQuote.fee) : 'the full fee'}.
+                        </div>
+                      )
+                      return <div className={`sch-fu-banner${fuQuote.ruleApplies ? ' free' : ' warn'}`}>{fuQuote.label}</div>
+                    })()}
+                  </div>
+                )}
+                {!isFollowUp && <div className="sch-form-row">
                   <FormField as="select" label="Gender" showRequired={false} value={patientGender} options={[{ label: 'Male', value: 'male' }, { label: 'Female', value: 'female' }]} disabled={!!selectedPatient} onChange={e => !selectedPatient && setPatientGender((e.target as HTMLSelectElement).value)} />
                   <div ref={ageFieldRef}>
                     <FormField label="Age" placeholder={selectedPatient ? '—' : 'Enter age'} type="number" min={0} max={MAX_AGE} step="any" inputMode="decimal" title="Years, or years.months (0.8 = 8 months)" hint={selectedPatient ? undefined : 'e.g. 0.8 = 8 months, 2.7 = 2y 7m'} showRequired={false} value={patientAge} error={ageError} readOnly={!!selectedPatient} onChange={e => !selectedPatient && setPatientAge((e.target as HTMLInputElement).value)} />
                   </div>
-                </div>
-                <h3 className="sch-section-title">Doctor Assign</h3>
+                </div>}
+                <div className="sch-pi">
+                <h3 className="sch-section-title sch-pi-title">Doctor Assign</h3>
                 <div className="sch-form-row">
                   {!isDoctor && (
                     <div className="sch-specialty-field">
@@ -506,6 +758,12 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                     </div>
                   )}
                 </div>
+                </div>
+                {isFollowUp && fuVisit && !isDoctor && selectedDoctor && (
+                  <p className="sch-fu-doctor-hint">
+                    {sameDoctorAsVisit ? 'Same doctor as the earlier appointment' : `Different doctor. Still linked to the ${fuShort(fuVisit.appointmentDate)} visit with ${fuVisit.doctor.name}.`}
+                  </p>
+                )}
                 <h3 className="sch-section-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                   Select a date
                   <span style={{ cursor: 'pointer', display: 'flex' }} onClick={() => datePickerRef.current?.showPicker()}>
@@ -530,10 +788,12 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                     const isSelected = selectedDate === key
                     const day = d.toLocaleDateString('en-US', { weekday: 'short' })
                     const dateStr = d.toLocaleDateString('en-US', { day: '2-digit', month: 'short' })
+                    const ymd = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+                    const isDue = !!fuDue && fuDue.appointmentDate === ymd
                     return (
                       <div
                         key={key}
-                        className={`sch-date-card ${isSelected ? 'selected' : ''}`}
+                        className={`sch-date-card ${isSelected ? 'selected' : ''}${isDue ? ' sch-date-due' : ''}`}
                         onClick={() => { setSelectedDate(key); setSelectedSession(null) }}
                       >
                         <span className="sch-date-day">{day}</span>
@@ -574,7 +834,7 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                   <div className="sch-unconf" style={{ marginTop: 20 }}>
                     {existingUnconf ? (
                       <div className="sch-unconf-banner" role="status">
-                        {existingUnconf.patient.name} has an unconfirmed booking for this session (added {timeAgo(existingUnconf.createdAt)}). Submit confirms it and gives the next token.
+                        {existingUnconf.patient.name} has a not confirmed booking for this session (added {timeAgo(existingUnconf.createdAt)}). Submit confirms it and gives the next token.
                       </div>
                     ) : (
                       <>
@@ -593,13 +853,13 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                             onClick={() => { if (!sessionEnded) setUnconfMode(true) }}>
                             <span className={`sch-radio ${unconfMode ? 'checked' : ''}`} />
                             <span className="sch-unconf-card-text">
-                              <strong>Unconfirmed booking</strong>
+                              <strong>Not confirmed booking</strong>
                               <span>{sessionEnded ? 'Not available: this session has ended for today' : 'No token yet. Confirm with the patient on the day of the visit'}</span>
                             </span>
                           </button>
                         </div>
                         {sessionEnded && (
-                          <p className="sch-unconf-hint">This session has ended. You can still book a confirmed token, or pick another day for an unconfirmed booking.</p>
+                          <p className="sch-unconf-hint">This session has ended. You can still book a confirmed token, or pick another day for a not confirmed booking.</p>
                         )}
                         {unconfMode && (
                           <input
@@ -614,53 +874,101 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                     )}
                   </div>
                 )}
-                {canMarkPayment && !savingUnconf && (
+                {isFollowUp && fuVisit && !fuAlreadyBooked && isEnabled('payments') && !showPayForm && (
                   <div className="sch-pay">
-                    <h3 className="sch-section-title" style={{ marginBottom: 12 }}>
-                      Mark as paid <span className="pay-opt">(optional)</span>
-                    </h3>
-                    {credits.length > 0 && (
-                      <div className="sch-credit-banner" role="status">
-                        This patient has {formatRupees(credits.reduce((sum, c) => sum + c.creditRemaining, 0))} carried from an earlier visit.
-                      </div>
-                    )}
-                    <div className="sch-pay-fields">
-                        {credits.length > 0 && (
-                          <div className="pay-credit-list" role="radiogroup" aria-label="Carried credit">
-                            {credits.map(c => (
-                              <button key={c.appointmentId} type="button" role="radio" aria-checked={useCredit === c.appointmentId}
-                                className={`pay-choice${useCredit === c.appointmentId ? ' on' : ''}`}
-                                onClick={() => setUseCredit(cur => (cur === c.appointmentId ? null : c.appointmentId))}>
-                                <strong>Use carried {formatRupees(c.creditRemaining)}</strong>
-                                <span>From {tokenDateLabel(c)}{c.doctor?.name ? ` · ${c.doctor.name}` : ''}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        {useCredit && <span className="pay-pop-label" style={{ margin: 0 }}>If the fee is more, the rest was paid by <span className="pay-opt">(only if needed)</span></span>}
-                        <div className="pay-methods" role="radiogroup" aria-label="Payment method">
-                          {PAYMENT_METHODS.map(m => (
-                            <button
-                              key={m}
-                              type="button"
-                              role="radio"
-                              aria-checked={payMethod === m}
-                              className={`pay-method${payMethod === m ? ' on' : ''}`}
-                              onClick={() => setPayMethod(cur => (cur === m ? null : m))}
-                            >{methodLabel(m)}</button>
-                          ))}
+                    <h3 className="sch-section-title" style={{ marginBottom: 12 }}>Payment</h3>
+                    <div className="sch-fee-card">
+                      {fuMoving ? (
+                        <div className="sch-fee-head">
+                          <span>Follow-up fee</span>
+                          <span>As booked</span>
                         </div>
-                        <textarea
-                          className="pay-note-input"
-                          rows={2}
-                          maxLength={PAYMENT_NOTE_MAX}
-                          placeholder="Note (optional), e.g. paid with medicine bill"
-                          aria-label="Payment note"
-                          value={payNote}
-                          disabled={!payMethod && !useCredit}
-                          onChange={e => setPayNote(e.target.value)}
-                        />
+                      ) : feeHead}
+                      {!fuMoving && feeEditor}
+                      {fuMoving ? (
+                        <div className="sch-fee-body"><div className="sch-fu-banner">The fee and any payment stay with the moved token.</div></div>
+                      ) : fuFree ? (
+                        <div className="sch-fee-body"><div className="sch-fu-banner free">No fee. Free follow-up, the token confirms right away.</div></div>
+                      ) : !canMarkPayment && fuQuote ? (
+                        <div className="sch-fee-body"><div className="sch-fu-banner">Collect at the counter.</div></div>
+                      ) : null}
+                    </div>
+                  </div>
+                )}
+                {!showPayForm && !isFollowUp && canEditFeeHere && (
+                  <div className="sch-pay">
+                    <h3 className="sch-section-title" style={{ marginBottom: 12 }}>Payment</h3>
+                    <div className="sch-fee-card">
+                      {feeHead}
+                      {feeEditor}
+                    </div>
+                  </div>
+                )}
+                {showPayForm && (
+                  <div className="sch-pay">
+                    <h3 className="sch-section-title" style={{ marginBottom: 12 }}>Payment</h3>
+                    <div className="sch-fee-card">
+                      {feeHead}
+                      {feeEditor}
+                      <div className="sch-fee-body sch-pay-body">
+                        <span className="sch-pay-label">When does the patient pay?</span>
+                        <div className="sch-vt" role="tablist" aria-label="When does the patient pay">
+                          <button type="button" role="tab" aria-selected={payWhen === 'now'} className={payWhen === 'now' ? 'on' : ''}
+                            onClick={() => setPayWhen('now')}>Pay now</button>
+                          <button type="button" role="tab" aria-selected={payWhen === 'later'} className={payWhen === 'later' ? 'on' : ''}
+                            onClick={() => { setPayWhen('later'); setPayMethod(null); setUseCredit(null); setPayNote('') }}>Pay later</button>
+                        </div>
+                        {payWhen === 'later' ? (
+                          <p className="sch-pay-soon">Coming soon</p>
+                        ) : (
+                          <>
+                            {credits.length > 0 && (
+                              <div className="sch-credit-banner" role="status">
+                                This patient has {formatRupees(credits.reduce((sum, c) => sum + c.creditRemaining, 0))} carried from an earlier visit.
+                              </div>
+                            )}
+                            {credits.length > 0 && (
+                              <div className="pay-credit-list" role="radiogroup" aria-label="Carried credit">
+                                {credits.map(c => (
+                                  <button key={c.appointmentId} type="button" role="radio" aria-checked={useCredit === c.appointmentId}
+                                    className={`pay-choice${useCredit === c.appointmentId ? ' on' : ''}`}
+                                    onClick={() => setUseCredit(cur => (cur === c.appointmentId ? null : c.appointmentId))}>
+                                    <strong>Use carried {formatRupees(c.creditRemaining)}</strong>
+                                    <span>From {tokenDateLabel(c)}{c.doctor?.name ? ` · ${c.doctor.name}` : ''}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                            {useCredit && <span className="pay-pop-label" style={{ margin: 0 }}>If the fee is more, the rest was paid by <span className="pay-opt">(only if needed)</span></span>}
+                            <span className="sch-pay-label">Method</span>
+                            <div className="pay-methods" role="radiogroup" aria-label="Payment method">
+                              {PAYMENT_METHODS.map(m => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={payMethod === m}
+                                  className={`pay-method${payMethod === m ? ' on' : ''}`}
+                                  onClick={() => setPayMethod(cur => (cur === m ? null : m))}
+                                >{methodLabel(m)}</button>
+                              ))}
+                            </div>
+                            {!payMethod && !useCredit && <p className="sch-pay-hint">Pick how they paid. Without one, it's booked as unpaid.</p>}
+                            <span className="sch-pay-label">Payment note <span className="pay-opt">(optional)</span></span>
+                            <textarea
+                              className="pay-note-input"
+                              rows={2}
+                              maxLength={PAYMENT_NOTE_MAX}
+                              placeholder="e.g. paid with medicine bill"
+                              aria-label="Payment note"
+                              value={payNote}
+                              disabled={!payMethod && !useCredit}
+                              onChange={e => setPayNote(e.target.value)}
+                            />
+                          </>
+                        )}
                       </div>
+                    </div>
                   </div>
                 )}
                 <div />
@@ -688,8 +996,14 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
                   )}
                   <div className="ip-actions" style={{ padding: '16px 24px' }}>
                     <button className="ip-btn ip-cancel" onClick={onClose}>Cancel</button>
-                    <button className={`ip-btn ip-submit${savingUnconf ? ' sch-unconf-btn' : ''}`} onClick={handleSubmit} disabled={submitLoading || !/^[6-9]\d{9}$/.test(patientPhone.trim()) || !patientName.trim() || !!ageError || !selectedDoctor || !selectedSession || !!blockReason}>
-                      {submitLoading ? (savingUnconf ? 'Saving...' : 'Submitting...') : savingUnconf ? 'Save as unconfirmed' : existingUnconf ? 'Confirm token' : 'Submit'}
+                    <button className={`ip-btn ip-submit${savingUnconf ? ' sch-unconf-btn' : ''}`} onClick={handleSubmit} disabled={submitLoading || feeInvalid || !/^[6-9]\d{9}$/.test(patientPhone.trim()) || !patientName.trim() || !!ageError || !selectedDoctor || !selectedSession || !!blockReason || (isFollowUp && (!selectedPatient || !fuVisit || fuAlreadyBooked))}>
+                      {submitLoading
+                        ? (savingUnconf ? 'Saving...' : 'Submitting...')
+                        : isFollowUp
+                          ? fuMoving ? 'Move follow-up'
+                            : fuFree ? 'Submit · free follow-up'
+                              : canMarkPayment && (payMethod || useCredit) ? 'Submit & mark paid' : 'Submit'
+                          : savingUnconf ? 'Save as not confirmed' : existingUnconf ? 'Confirm token' : 'Submit'}
                     </button>
                   </div>
                 </>
@@ -707,7 +1021,9 @@ const ScheduleAppointmentForm: FC<ScheduleAppointmentFormProps> = ({ initialDoct
 const ScheduleAppointmentModal: FC<ScheduleAppointmentModalProps> = props => {
   const [formKey, setFormKey] = useState(0)
   // The pre-selected patient is only for the first booking; "Next" starts blank
-  return <ScheduleAppointmentForm key={formKey} {...props} initialPatient={formKey === 0 ? props.initialPatient : undefined} onNext={() => setFormKey(k => k + 1)} />
+  const first = formKey === 0
+  return <ScheduleAppointmentForm key={formKey} {...props} initialPatient={first ? props.initialPatient : undefined}
+    followUpOf={first ? props.followUpOf : undefined} initialPhone={first ? props.initialPhone : undefined} onNext={() => setFormKey(k => k + 1)} />
 }
 
 export default ScheduleAppointmentModal

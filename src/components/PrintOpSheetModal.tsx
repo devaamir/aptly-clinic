@@ -47,7 +47,7 @@ const PrintOpSheetModal: FC<PrintOpSheetModalProps> = ({ data, onClose, payment 
           <button className="sch-close" onClick={onClose}>✕</button>
         </div>
         <div className="sch-divider" />
-        <div className="sch-confirm-details">
+        <div className="sch-confirm-details modal-body-scroll">
           <div className="sch-confirm-patient">
             <img src={userProfileImg} alt={data.name} className="sch-confirm-avatar" />
             <div>

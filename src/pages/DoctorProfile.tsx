@@ -7,8 +7,8 @@ import DoctorFormModal from '../components/DoctorFormModal'
 import Toast from '../components/Toast'
 import verifyTickGreen from '../assets/icons/verify-tick-green.svg'
 import ModifyScheduleModal from '../components/ModifyScheduleModal'
-import type { DoctorDetail, Leave } from '../services/types'
-import { updateDoctorSchedule, getLeaves } from '../services/api'
+import type { DoctorDetail, DoctorStatusLog, Leave } from '../services/types'
+import { updateDoctorSchedule, getLeaves, getDoctorStatusHistory } from '../services/api'
 import { leaveStatusProps, formatLeaveDate } from '../utils/leave'
 import doctorProfileImg from '../assets/images/doctor-profile.png'
 import patientsGreenIcon from '../assets/icons/patients-green-icon.svg'
@@ -22,7 +22,8 @@ import buildingIcon from '../assets/icons/building-icon.svg'
 import dollarIcon from '../assets/icons/dollar-icon.svg'
 import './DoctorProfile.css'
 import { useFeature } from '../context/FeaturesContext'
-import { firstSpecialtyName } from '../utils/doctor'
+import { firstSpecialtyName, formatDateTime, roleLabel } from '../utils/doctor'
+import { useAppContext } from '../context/AppContext'
 
 
 const statusProps = {
@@ -37,7 +38,27 @@ interface DoctorProfileProps {
 }
 
 const DoctorProfile: FC<DoctorProfileProps> = ({ doctor, onBack, onEdit }) => {
-  const [activeTab, setActiveTab] = useState<'Overview' | 'Schedule' | 'Leaves' | 'Documents'>('Overview')
+  const [activeTab, setActiveTab] = useState<'Overview' | 'Schedule' | 'Leaves' | 'Status History' | 'Documents'>('Overview')
+  const { activeContext } = useAppContext()
+  const disableOn = useFeature('doctors.disable')
+  // Status in the active clinic; missing on an older backend = active
+  const clinicLink = (doctor.medicalCenters ?? []).find(mc => mc.id === activeContext?.medicalCenter.id)
+  const isInactive = clinicLink?.status === 'inactive'
+  // History is readable even with the switch off, so show the tab once the backend knows about statuses
+  const showHistory = disableOn || clinicLink?.status !== undefined
+
+  const [history, setHistory] = useState<DoctorStatusLog[] | null>(null)
+  const [historyError, setHistoryError] = useState(false)
+  const loadHistory = useCallback(() => {
+    setHistory(null)
+    setHistoryError(false)
+    getDoctorStatusHistory(doctor.id)
+      .then(r => setHistory(r.data ?? []))
+      .catch(() => setHistoryError(true))
+  }, [doctor.id])
+  useEffect(() => {
+    if (activeTab === 'Status History') loadHistory()
+  }, [activeTab, loadHistory])
   const [showEditDoctor, setShowEditDoctor] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const showEdit = showEditDoctor
@@ -101,7 +122,7 @@ const DoctorProfile: FC<DoctorProfileProps> = ({ doctor, onBack, onEdit }) => {
           <div className="dp-profile-info">
             <div className="dp-name-row">
               <span className="dp-name">{doctor.name}</span>
-              <Badge text="Active" {...statusProps['Active']} />
+              <Badge text={isInactive ? 'Inactive' : 'Active'} {...statusProps[isInactive ? 'Inactive' : 'Active']} />
               <button className="dp-edit-btn" onClick={() => setShowEditDoctor(true)}>Edit Doctor</button>
             </div>
             <span className="dp-specialty">{firstSpecialtyName(doctor.specialties) ?? ''}</span>
@@ -137,7 +158,7 @@ const DoctorProfile: FC<DoctorProfileProps> = ({ doctor, onBack, onEdit }) => {
 
         {/* Tabs */}
         <div className="dp-tabs">
-          {(['Overview', 'Schedule', 'Leaves', 'Documents'] as const).map(tab => (
+          {(['Overview', 'Schedule', 'Leaves', 'Status History', 'Documents'] as const).filter(t => t !== 'Status History' || showHistory).map(tab => (
             <button key={tab} className={`dp-tab ${activeTab === tab ? 'active' : ''}`} onClick={() => setActiveTab(tab)}>{tab}</button>
           ))}
         </div>
@@ -274,6 +295,52 @@ const DoctorProfile: FC<DoctorProfileProps> = ({ doctor, onBack, onEdit }) => {
                 </button>
               </div>
             )}
+          </div>
+        )}
+        {activeTab === 'Status History' && (
+          <div className="dp-schedule-tab">
+            <div className="dp-schedule-tab-header">
+              <span className="dp-schedule-tab-title">Status History</span>
+            </div>
+            <table className="dp-table">
+              <colgroup>
+                <col style={{ width: '22%' }} />
+                <col style={{ width: '12%' }} />
+                <col style={{ width: '22%' }} />
+                <col />
+                <col style={{ width: '16%' }} />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>DATE</th>
+                  <th>ACTION</th>
+                  <th>BY</th>
+                  <th>REASON</th>
+                  <th>CANCELLED</th>
+                </tr>
+              </thead>
+              <tbody>
+                {!history || history.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="dp-leaves-empty">
+                      {historyError ? (
+                        <>Couldn't load the history. <button type="button" className="dp-leaves-link" onClick={loadHistory}>Try again</button></>
+                      ) : !history ? 'Loading history…' : 'This doctor has never been disabled at this clinic.'}
+                    </td>
+                  </tr>
+                ) : history.map((h, i) => (
+                  <tr key={`${h.createdAt}-${i}`}>
+                    <td>{formatDateTime(h.createdAt)}</td>
+                    <td>
+                      <Badge text={h.action === 'disabled' ? 'Disabled' : 'Enabled'} {...statusProps[h.action === 'disabled' ? 'Inactive' : 'Active']} />
+                    </td>
+                    <td>{h.performedBy ? `${h.performedBy.name}${roleLabel(h.performedBy.role) ? ` (${roleLabel(h.performedBy.role)})` : ''}` : '—'}</td>
+                    <td className="dp-leaves-reason">{h.reason || '—'}</td>
+                    <td>{h.action === 'disabled' ? `${h.cancelledAppointmentCount} appointment${h.cancelledAppointmentCount === 1 ? '' : 's'}` : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
         {activeTab === 'Documents' && <div className="dp-tab-placeholder">Documents content coming soon.</div>}

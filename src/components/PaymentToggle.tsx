@@ -2,13 +2,15 @@ import { useState } from 'react'
 import type { FC } from 'react'
 import Modal from './Modal'
 import KeepFields from './KeepFields'
-import { getPaymentCredits, updateAppointmentPayment, updateFollowUpFee } from '../services/api'
+import { getPaymentCredits, updateAppointmentFee, updateAppointmentPayment, updateFollowUpFee } from '../services/api'
+import { useFeeEditPermission } from '../hooks/useFeeEditPermission'
 import { useFeature } from '../context/FeaturesContext'
 import type { UpdatePaymentBody } from '../services/api'
 import type { KeepType, PaymentCredit, PaymentInfo, PaymentMethod } from '../services/types'
 import {
   PAYMENT_METHODS, PAYMENT_NOTE_MAX, editedByLabel, formatRupees, inputMethod, openCredit, tokenDateLabel, isClinicCancel, isPaid, isRefunded, keptByLabel, methodLabel,
   needsRefundDecision, paidAmountLabel, paidByLabel, paymentErrorMessage, pickPayment, refundedByLabel, isFreeFollowUp,
+  FEE_REASON_MAX, apiErrorCode, feeChangedByLabel, isFeeChanged, parseFee,
 } from '../utils/payment'
 import './InstantPauseModal.css'
 import './PaymentToggle.css'
@@ -50,7 +52,7 @@ const PencilIcon = () => (
 )
 
 /** Which popup screen is open */
-type Mode = 'edit' | 'undo' | 'settle' | 'refunded' | 'kept' | 'fee'
+type Mode = 'edit' | 'undo' | 'settle' | 'refunded' | 'kept' | 'fee' | 'consultFee'
 
 /**
  * Payment tag for one token. Unpaid: Mark paid. Paid: edit method/note, or mark unpaid (mistakes).
@@ -79,6 +81,14 @@ const PaymentToggle: FC<PaymentToggleProps> = ({ appointmentId, payment, canMark
   const freeFollowUp = !cancelled && isFreeFollowUp(payment)
   const [feeInput, setFeeInput] = useState('')
   const [feeReason, setFeeReason] = useState('')
+  // Consultation fee of this one appointment (switch payments.editFee). Follow-ups use their own fee above.
+  const { canEditFee, refresh: refreshFeeEdit } = useFeeEditPermission()
+  const isFollowUpToken = followUpFee != null || payment.followUpFeeReason != null
+  const consultFee = payment.consultationFee ?? null
+  const feeChanged = isFeeChanged(payment)
+  const canChangeConsultFee = canEditFee && !isFollowUpToken && !paid && !refunded && !cancelled
+  // Follow-up fee: same rule (payments.editFee + the person allowed), unpaid and not cancelled only
+  const canChangeFollowUpFee = canEditFee && followUpFee != null && !paid && !refunded && !cancelled
 
   const [mode, setMode] = useState<Mode | null>(null)
   const [method, setMethod] = useState<PaymentMethod>('cash')
@@ -103,7 +113,7 @@ const PaymentToggle: FC<PaymentToggleProps> = ({ appointmentId, payment, canMark
     setExtraMethod(null)
     setUseCredit(null)
     setCredits(null)
-    setFeeInput(followUpFee != null ? String(followUpFee) : '')
+    setFeeInput(m === 'consultFee' ? (consultFee != null ? String(consultFee) : '') : followUpFee != null ? String(followUpFee) : '')
     setFeeReason('')
     setMode(m)
     if (m === 'edit' && patientCredit > 0 && patientId) {
@@ -147,9 +157,28 @@ const PaymentToggle: FC<PaymentToggleProps> = ({ appointmentId, payment, canMark
       if (res.success) onChange({ ...pickPayment({ ...payment, ...res.data }), cancelReason: payment.cancelReason ?? null })
       setMode(null)
     } catch (err) {
-      const status = (err as { response?: { status?: number } })?.response?.status
       setPopError(paymentErrorMessage(err))
-      if (status === 403) onError(paymentErrorMessage(err), status)
+      // Permission removed or the switch turned off: hide the option everywhere
+      if (apiErrorCode(err) === 'FEE_EDIT_NOT_ALLOWED') refreshFeeEdit()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // PATCH /appointments/:id/fee. Only offered on unpaid, not cancelled, non follow-up tokens; the server checks again
+  const consultFeeValue = parseFee(feeInput)
+  const saveConsultFee = async () => {
+    if (consultFeeValue == null) return
+    if (consultFeeValue === consultFee && !feeReason.trim()) { setMode(null); return }
+    setBusy(true)
+    try {
+      const res = await updateAppointmentFee(appointmentId, consultFeeValue, feeReason.trim() || undefined)
+      if (res.success) onChange({ ...pickPayment({ ...payment, ...res.data }), cancelReason: payment.cancelReason ?? null })
+      setMode(null)
+    } catch (err) {
+      setPopError(paymentErrorMessage(err))
+      // Permission removed or the switch turned off: hide the option everywhere
+      if (apiErrorCode(err) === 'FEE_EDIT_NOT_ALLOWED') refreshFeeEdit()
     } finally {
       setBusy(false)
     }
@@ -219,7 +248,7 @@ const PaymentToggle: FC<PaymentToggleProps> = ({ appointmentId, payment, canMark
       ? <button type="button" className="pay-record-link" onClick={() => open('edit')}>Record payment</button>
       : <span className="pay-none" title="No payment, cancelled">—</span>
   ) : freeFollowUp ? (
-    canMark
+    canChangeFollowUpFee
       ? <button type="button" className="pay-tag pay-tag--free pay-tag--btn" title="Free follow-up. Click to charge a fee instead" onClick={() => open('fee')}>
           <span className="pay-dot" />Free follow-up<PencilIcon />
         </button>
@@ -250,6 +279,14 @@ const PaymentToggle: FC<PaymentToggleProps> = ({ appointmentId, payment, canMark
   // Detail panel: what happened to the money, in order
   type PayEvent = { key: string; tone: 'paid' | 'kept' | 'credit' | 'refund' | 'muted'; title: string; meta?: string; note?: string | null }
   const events: PayEvent[] = []
+  if (feeChanged) {
+    events.push({
+      key: 'fee', tone: 'muted',
+      title: `Fee changed to ${consultFee != null ? formatRupees(consultFee) : 'a new amount'} for this visit`,
+      meta: feeChangedByLabel(payment),
+      note: payment.feeOverrideReason,
+    })
+  }
   if (paid || refunded) {
     const from = payment.creditFrom
     events.push({
@@ -287,6 +324,7 @@ const PaymentToggle: FC<PaymentToggleProps> = ({ appointmentId, payment, canMark
     })
   }
   const emptyText = cancelled ? 'No payment was taken.' : 'Not paid yet.'
+  const noMoneyYet = !paid && !refunded
 
   return (
     <div className={showDetail ? 'pay-detail' : 'pay-cell'} onClick={e => e.stopPropagation()}>
@@ -297,7 +335,7 @@ const PaymentToggle: FC<PaymentToggleProps> = ({ appointmentId, payment, canMark
             <div className="pay-line">{tagEl}</div>
           </div>
           <div className="pay-detail-card">
-            {events.length > 0 ? (
+            {events.length > 0 && (
               <ol className="pay-timeline">
                 {events.map(ev => (
                   <li key={ev.key} className={`pay-ev pay-ev--${ev.tone}`}>
@@ -310,8 +348,17 @@ const PaymentToggle: FC<PaymentToggleProps> = ({ appointmentId, payment, canMark
                   </li>
                 ))}
               </ol>
-            ) : (
-              <p className="pay-detail-empty">{emptyText}</p>
+            )}
+            {noMoneyYet && <p className="pay-detail-empty">{emptyText}</p>}
+            {canChangeConsultFee && (
+              <button type="button" className="pay-link pay-fee-change" onClick={() => open('consultFee')}>
+                {consultFee != null ? `Fee ${formatRupees(consultFee)} · Change` : 'Change fee'}
+              </button>
+            )}
+            {canChangeFollowUpFee && !freeFollowUp && (
+              <button type="button" className="pay-link pay-fee-change" onClick={() => open('fee')}>
+                Follow-up fee {formatRupees(followUpFee ?? 0)} · Change
+              </button>
             )}
             {refundPending && (
               <div className="pay-detail-alert">
@@ -325,6 +372,11 @@ const PaymentToggle: FC<PaymentToggleProps> = ({ appointmentId, payment, canMark
         <>
           <div className="pay-line">
             {tagEl}
+            {feeChanged && (
+              <span className="pay-fee-badge" title={['Fee changed for this visit', payment.feeOverriddenBy?.name ? `by ${payment.feeOverriddenBy.name}` : '', payment.feeOverrideReason ? `: ${payment.feeOverrideReason}` : ''].filter(Boolean).join(' ')}>
+                {consultFee != null ? `${formatRupees(consultFee)} · changed` : 'Fee changed'}
+              </span>
+            )}
             {tableNote && (
               <span className="pay-note-wrap">
                 <button
@@ -481,7 +533,7 @@ const PaymentToggle: FC<PaymentToggleProps> = ({ appointmentId, payment, canMark
                     <input type="number" inputMode="numeric" min={0} step={1} value={feeInput} autoFocus
                       onChange={e => setFeeInput(e.target.value)} aria-invalid={feeInput !== '' && feeBad} />
                   </label>
-                  <label>Reason <span className="pay-opt">(optional)</span>
+                  <label><span>Reason <span className="pay-opt">(optional)</span></span>
                     <input type="text" maxLength={100} value={feeReason} placeholder="e.g. Senior citizen" onChange={e => setFeeReason(e.target.value)} />
                   </label>
                 </div>
@@ -493,13 +545,44 @@ const PaymentToggle: FC<PaymentToggleProps> = ({ appointmentId, payment, canMark
               </>
             )}
 
+            {mode === 'consultFee' && (
+              <>
+                <h3>Consultation fee{label ? ` · ${label}` : ''}</h3>
+                <p className="pay-pop-sub">
+                  For this visit only. The doctor's usual fee doesn't change.
+                  {consultFee != null ? ` Now ${formatRupees(consultFee)}.` : ''}
+                  {feeChanged && payment.feeOverrideReason ? ` Last change: ${payment.feeOverrideReason}.` : ''}
+                </p>
+                <div className="pay-fee-fields">
+                  <label>Fee (₹)
+                    <input type="number" inputMode="numeric" min={0} step={1} value={feeInput} autoFocus
+                      onChange={e => setFeeInput(e.target.value)} aria-invalid={feeInput !== '' && consultFeeValue == null} />
+                  </label>
+                  <label><span>Reason <span className="pay-opt">(optional)</span></span>
+                    <input type="text" maxLength={FEE_REASON_MAX} value={feeReason} placeholder="e.g. Staff family" onChange={e => setFeeReason(e.target.value)} />
+                  </label>
+                </div>
+                {popError && <p className="pay-pop-error">{popError}</p>}
+                <div className="pay-pop-actions">
+                  <button className="ip-btn ip-cancel" disabled={busy} onClick={close}>Cancel</button>
+                  <button className="ip-btn ip-submit" disabled={busy || consultFeeValue == null} onClick={saveConsultFee}>{busy ? 'Saving…' : 'Save fee'}</button>
+                </div>
+              </>
+            )}
+
             {mode === 'edit' && (
               <>
                 <h3>{paid ? 'Edit payment' : 'Mark paid'}{label ? ` · ${label}` : ''}{paid ? ` · ${paidAmountLabel(payment)}` : ''}</h3>
                 {!paid && followUpFee != null && (
                   <p className="pay-pop-sub">
                     Follow-up fee {formatRupees(followUpFee)}.{' '}
-                    <button type="button" className="pay-link" onClick={() => open('fee')}>Change fee</button>
+                    {canChangeFollowUpFee && <button type="button" className="pay-link" onClick={() => open('fee')}>Change fee</button>}
+                  </p>
+                )}
+                {!paid && !isFollowUpToken && (canChangeConsultFee || feeChanged) && (
+                  <p className="pay-pop-sub">
+                    Consultation fee {consultFee != null ? formatRupees(consultFee) : 'not set'}{feeChanged ? ' (changed for this visit)' : ''}.{' '}
+                    {canChangeConsultFee && <button type="button" className="pay-link" onClick={() => open('consultFee')}>Change fee</button>}
                   </p>
                 )}
                 {paid && paidByLabel(payment) && <p className="pay-pop-sub">Paid by {paidByLabel(payment)}</p>}

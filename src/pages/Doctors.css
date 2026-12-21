@@ -922,3 +922,144 @@
     width: auto;
   }
 }
+
+/* Delete greyed out when the doctor has appointments */
+.doc-dropdown-item:disabled,
+.doc-dropdown-item:disabled:hover {
+  color: #b0b7c3;
+  background: none;
+  cursor: not-allowed;
+}
+
+.doc-dropdown-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 400;
+  color: #98a2b3;
+  white-space: nowrap;
+}
+
+/* Status column: who disabled the doctor and when */
+.doc-disabled-info {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: #636a79;
+  font-family: "Manrope", sans-serif;
+  line-height: 1.4;
+}
+
+.doc-disabled-reason {
+  display: block;
+  color: #98a2b3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+
+/* Disable / enable popup */
+.doc-status-modal {
+  width: 400px;
+  max-width: calc(100vw - 32px);
+  padding: 24px;
+  box-sizing: border-box;
+  font-family: "Manrope", sans-serif;
+}
+
+.doc-status-modal-title {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #0a0a0a;
+}
+
+.doc-status-modal-text {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #636a79;
+}
+
+.doc-status-modal-note {
+  margin: 0 0 14px;
+  font-size: 12px;
+  color: #636a79;
+}
+
+.doc-status-modal-error {
+  margin: 0 0 14px;
+  font-size: 12px;
+  color: #d92d20;
+}
+
+.doc-status-link {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--color-accent);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.doc-status-warning {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fffaeb;
+  border: 1px solid #fedf89;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #93370d;
+}
+
+.doc-status-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #494f5a;
+}
+
+.doc-status-opt {
+  font-weight: 400;
+  color: #98a2b3;
+}
+
+.doc-status-reason {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  margin-bottom: 18px;
+  border: 1px solid #e0e2e6;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  resize: vertical;
+  outline: none;
+}
+
+.doc-status-reason:focus {
+  border-color: var(--color-accent);
+}
+
+.doc-status-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.doc-status-actions .ip-btn {
+  flex: 1;
+}
+
+.ip-submit.doc-status-danger:not(:disabled) {
+  background: #f04438;
+}
+
+/* The whole row opens the doctor's profile */
+.doc-row { cursor: pointer; }
+.doc-row:hover td { background: #F8FAFC; }
+.doc-row:focus-visible { outline: 2px solid #2879e4; outline-offset: -2px; }

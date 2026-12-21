@@ -35,7 +35,7 @@ const PatientModal: FC<PatientModalProps> = ({ patient, onClose, onCall, onCance
         <img src={patient.avatar} alt={patient.name} className="modal-avatar" />
         <h3 className="modal-name">{patient.name}</h3>
         <div className="modal-meta">
-          <span>{patient.phone}</span>
+          <span className="selectable">{patient.phone}</span>
           <span className="meta-dot">•</span>
           <span>{patient.dateOfBirth !== undefined ? ageTextFromDob(patient.dateOfBirth) : formatAge(patient.age)}</span>
           <span className="meta-dot">•</span>

@@ -101,3 +101,43 @@
 }
 .cp-spinner { width: 22px; height: 22px; border: 2.5px solid rgba(0, 0, 0, 0.12); border-top-color: var(--color-accent); border-radius: 50%; animation: cpSpin 0.8s linear infinite; }
 @keyframes cpSpin { to { transform: rotate(360deg); } }
+
+/* Clinic logo card: one compact row, secondary to the photos */
+.cl-row { display: flex; align-items: center; gap: 16px; padding: 16px 24px; }
+.cl-box {
+  position: relative; width: 64px; height: 64px; flex-shrink: 0; border-radius: 10px; overflow: hidden;
+  border: 1px solid var(--color-border); display: flex; align-items: center; justify-content: center;
+  /* light checkerboard so transparent logos are visible */
+  background: #fff conic-gradient(#F2F4F7 25%, #fff 0 50%, #F2F4F7 0 75%, #fff 0) 0 0 / 12px 12px;
+}
+.cl-box { padding: 0; cursor: zoom-in; font: inherit; }
+.cl-box:disabled { cursor: default; }
+.cl-box img { width: 100%; height: 100%; object-fit: contain; padding: 6px; box-sizing: border-box; display: block; }
+.cl-placeholder {
+  flex-direction: column; gap: 2px; background: #F9FAFB; border: 1.5px dashed #D0D5DD; color: #98A2B3;
+  font: 600 11px 'Manrope', sans-serif; cursor: pointer; transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.cl-placeholder:hover:not(:disabled) { border-color: var(--color-accent); color: var(--color-accent); background: #fff; }
+.cl-placeholder:disabled { cursor: default; }
+.cl-viewer-img { background: #fff conic-gradient(#F2F4F7 25%, #fff 0 50%, #F2F4F7 0 75%, #fff 0) 0 0 / 20px 20px; padding: 24px; box-sizing: border-box; min-width: 200px; min-height: 200px; }
+.cl-viewer-meta { color: #fff; font: 500 13px 'Manrope', sans-serif; opacity: 0.8; }
+.cl-busy img { opacity: 0.45; }
+.cl-overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+.cl-overlay .cp-bar { width: 70%; }
+.cl-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.cl-btns { display: flex; gap: 8px; flex-shrink: 0; }
+.cl-btn {
+  padding: 8px 14px; border-radius: 8px; border: 1px solid var(--color-border); background: #fff;
+  font: 600 13px 'Manrope', sans-serif; color: #0A0A0A; cursor: pointer; white-space: nowrap;
+}
+.cl-btn:hover:not(:disabled) { background: #F9FAFB; }
+.cl-btn:disabled { opacity: 0.5; cursor: default; }
+.cl-error { margin: 0 24px 16px; }
+.cp-confirm img.cl-confirm-img { width: 120px; height: 120px; object-fit: contain; align-self: center; border: 1px solid var(--color-border); }
+
+@media (max-width: 640px) {
+  .cl-row { flex-wrap: wrap; padding: 14px 16px; }
+  .cl-text { flex-basis: calc(100% - 80px); }
+  .cl-btns { width: 100%; justify-content: flex-end; }
+  .cl-error { margin: 0 16px 14px; }
+}

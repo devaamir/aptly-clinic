@@ -43,6 +43,29 @@ export interface AppointmentDoctor {
   address: string; district: string; state: string; country: string; about: string
   consultationFee: number; profilePicture: string; createdAt: string; updatedAt: string
   specialties: Speciality[]; medicalSystem: MedicalSystem; qualifications: Qualification[]
+  // GET /doctors/medical-center only. Missing on an older backend: treat as active, no appointments.
+  invitationStatus?: 'accepted' | 'pending'
+  status?: DoctorClinicStatus
+  hasAppointments?: boolean
+  disabledAt?: string | null
+  disabledBy?: StatusActor | null
+  disableReason?: string | null
+}
+/** A doctor's status in one clinic. Inactive = disabled: no bookings, kept for history and analytics. */
+export type DoctorClinicStatus = 'active' | 'inactive'
+export interface StatusActor { id: string; name: string; role: StaffRole }
+/** GET /doctors/:id/medical-center/disable-preview: what disabling would cancel */
+export interface DoctorDisablePreview { upcomingAppointmentCount: number; todayAppointmentCount: number }
+/** PATCH /doctors/:id/medical-center/status */
+export interface DoctorStatusResult {
+  doctorId: string; status: DoctorClinicStatus
+  disabledAt: string | null; disabledBy: StatusActor | null; disableReason: string | null
+  cancelledAppointmentCount: number
+}
+/** GET /doctors/:id/medical-center/status-history, newest first */
+export interface DoctorStatusLog {
+  action: 'disabled' | 'enabled'; reason: string | null; performedBy: StatusActor | null
+  cancelledAppointmentCount: number; createdAt: string
 }
 // gender and dateOfBirth are optional for clinic (phone) bookings, so they can be null
 export type PatientGender = 'male' | 'female'
@@ -67,7 +90,7 @@ export type PaymentStatus = 'unpaid' | 'paid' | 'refunded'
 /** Why a token was cancelled; null = cancelled before reasons existed */
 export type CancelReason =
   | 'patient_app' | 'patient_request'
-  | 'doctor_leave' | 'session_cancelled' | 'schedule_changed' | 'doctor_removed' | 'clinic_other'
+  | 'doctor_leave' | 'session_cancelled' | 'schedule_changed' | 'doctor_removed' | 'doctor_disabled' | 'clinic_other'
 export type PaymentMethod = 'cash' | 'upi' | 'card'
 /** What the server stores: 'credit' = a carried credit covered the whole fee (never sent by us) */
 export type StoredPaymentMethod = PaymentMethod | 'credit'
@@ -120,7 +143,15 @@ export interface PaymentInfo {
   followUpFee?: number | null
   followUpFeeReason?: FollowUpFeeReason | null
   followUpFeeOverrideReason?: string | null
+  // Consultation fee of this appointment (switch payments.editFee). The doctor's own fee never changes.
+  // feeReason null = an older row, same as 'default'
+  consultationFee?: number | null
+  feeReason?: FeeReason | null
+  feeOverrideReason?: string | null
+  feeOverriddenBy?: { id: string; name: string } | null
+  feeOverriddenAt?: string | null
 }
+export type FeeReason = 'default' | 'override'
 
 // Follow-ups (backend 2026-12). A follow-up is a real token booked from a done / ongoing one.
 export type FollowUpFeeReason = 'rule' | 'full' | 'override'
@@ -200,6 +231,9 @@ export interface PaymentSummary {
   movedCount?: number   // tokens moved out of this session
 }
 export interface PaymentSettings { paymentRoles: StaffRole[] }
+// Who can change one appointment's consultation fee (switch payments.editFee). editors is only filled for managers.
+export interface FeeEditPerson { userId: string; name: string; role: StaffRole }
+export interface FeeEditSettings { canEditFee: boolean; editors: FeeEditPerson[] }
 
 export interface Appointment extends PaymentInfo, FollowUpInfo, MoveInfo {
   id: string; referenceId: string; tokenNumber: number; appointmentDate: string
@@ -240,6 +274,12 @@ export interface UserMedicalCenter {
   isOpen24Hours?: boolean
   /** Clinic photo gallery, in order (first = cover). Only sent when the clinicPhotos feature exists. */
   images?: ClinicImage[]
+  /** Clinic logo, null when none is set. Missing only in older cached contexts. */
+  logo?: ClinicLogo | null
+}
+/** Clinic logo. url is uncropped (long side up to 1024px); thumbnailUrl is a 256x256 PNG with the logo fitted inside. */
+export interface ClinicLogo {
+  url: string; thumbnailUrl: string; width: number; height: number; updatedAt: string
 }
 /** One photo in the clinic gallery. Separate from profilePicture, which stays the avatar. */
 export interface ClinicImage {
@@ -324,6 +364,9 @@ export interface CreateAppointmentRequest {
   appointmentDate: string
   doctorScheduleId: string
   patientId: string
+  /** Only when the fee was changed, and only by people allowed to (payments.editFee) */
+  fee?: number
+  feeOverrideReason?: string
 }
 export interface CreatedAppointment extends PaymentInfo, FollowUpInfo, MoveInfo {
   id: string; referenceId: string; tokenNumber: number; appointmentDate: string
@@ -341,6 +384,7 @@ export interface CreateAppointmentResponse { success: boolean; data: CreatedAppo
 export interface DoctorsResponse { success: boolean; data: AppointmentDoctor[] }
 export interface DoctorMedicalCenter extends UserMedicalCenter {
   isVerified: boolean
+  status?: DoctorClinicStatus  // staff view of GET /doctors/:id; missing = active
   schedules: AppointmentSchedule[]
 }
 export interface DoctorDetail {
@@ -488,6 +532,8 @@ export interface DoctorsListResponse { success: boolean; data: DoctorListItem[];
 
 // Create Clinic
 export interface ClinicData {
+  /** Clinic logo (null when none). Older backends leave it out. */
+  logo?: ClinicLogo | null
   id: string; name: string; type: string; phoneNumber: string; emailAddress: string
   latitude: number; longitude: number; address: string; district: string; state: string
   country: string; about: string; alternatePhoneNumber: string; websiteUrl: string

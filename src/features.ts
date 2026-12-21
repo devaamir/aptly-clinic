@@ -7,8 +7,9 @@
  * Exception: OPT_IN_KEYS, which need an explicit true.
  * A child key (e.g. "queue.skip") is off whenever its parent ("queue") is off.
  *
- * Adding a feature: add its key here and to the backend catalog, then gate the
- * UI with useFeature('<key>').
+ * Adding a feature: add its key here and to the backend catalog (aptly-server
+ * src/utils/featureCatalog.js), then gate the UI with useFeature('<key>').
+ * Sudo needs no change: it reads the catalog from the feature_catalog table.
  */
 
 export const FEATURE_KEYS = [
@@ -25,6 +26,7 @@ export const FEATURE_KEYS = [
   'doctors',
   'doctors.schedules',
   'doctors.autoAddSpecialties',
+  'doctors.disable',
   'leave',
   'analytics',
   'comingSoon',
@@ -36,8 +38,10 @@ export const FEATURE_KEYS = [
   'payments',
   'payments.refunds',
   'payments.credits',
+  'payments.editFee',
   'followUps',
   'clinicPhotos',
+  'clinicLogo',
   'open24Hours',
 ] as const
 
@@ -48,7 +52,7 @@ export type FeatureKey = (typeof FEATURE_KEYS)[number]
  * (older backend, failed request) keeps them hidden, so the app never calls
  * endpoints that don't exist yet.
  */
-const OPT_IN_KEYS: ReadonlySet<FeatureKey> = new Set<FeatureKey>(['booking.unconfirmed', 'clinicPhotos'])
+const OPT_IN_KEYS: ReadonlySet<FeatureKey> = new Set<FeatureKey>(['booking.unconfirmed', 'clinicPhotos', 'clinicLogo', 'doctors.disable', 'payments.editFee'])
 
 /** Raw map from the backend. Missing keys are treated as enabled (except opt-in keys). */
 export type FeatureMap = Partial<Record<string, boolean>>

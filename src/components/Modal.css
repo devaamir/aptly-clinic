@@ -6,14 +6,25 @@
   align-items: center;
   justify-content: center;
   z-index: 1000;
+  /* Keep a gap round the card so it never touches or runs past the screen edge */
+  padding: 16px;
+  box-sizing: border-box;
 }
 
+/*
+ * The card never grows past the screen (the overlay's height minus its padding, which also
+ * follows mobile browser bars). Modals with a .modal-body-scroll keep their header and footer
+ * fixed and scroll only the body; any other modal scrolls as a whole, so nothing is cut off.
+ */
 .modal-card {
   background: #fff;
   border-radius: 12px;
-  min-width: 540px;
-  max-width: 564px;
+  min-width: min(540px, 100%);
+  max-width: min(564px, 100%);
   width: 564px;
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 0;
   box-sizing: border-box;
   display: flex;
@@ -22,17 +33,29 @@
 
 .modal-card--auto {
   min-width: unset;
-  max-width: 90vw;
+  max-width: 100%;
   width: auto;
 }
 
-.modal-card:has(.modal-body-scroll) {
-  max-height: 98vh;
+/* Fixed-width wrappers inside the card (e.g. style={{ width: 564 }}) shrink on small screens */
+.modal-card > * { max-width: 100%; box-sizing: border-box; }
+
+/* Header + scrolling body + footer: every wrapper down to the body passes the height limit on */
+.modal-card:has(.modal-body-scroll) { overflow: hidden; }
+.modal-card :has(.modal-body-scroll) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
 }
+.modal-card:has(.modal-body-scroll) > :not(.modal-body-scroll):not(:has(.modal-body-scroll)),
+.modal-card :has(.modal-body-scroll) > :not(.modal-body-scroll):not(:has(.modal-body-scroll)) { flex-shrink: 0; }
 
 .modal-body-scroll {
   overflow-y: auto;
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
-  max-height: 80vh;
+  overscroll-behavior: contain;
 }
+/* Older per-modal vh caps (e.g. 60vh lists) give way to the card's own limit */
+.modal-card .modal-body-scroll { max-height: none; }

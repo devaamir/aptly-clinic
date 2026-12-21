@@ -4,10 +4,11 @@ import Modal from './Modal'
 import { createFollowUp, getDoctorSchedule, getDoctors, getFollowUpQuote } from '../services/api'
 import type { AppointmentDoctor, CreatedAppointment, DoctorSchedule, FollowUpQuote } from '../services/types'
 import { useAppContext } from '../context/AppContext'
-import { usePaymentPermission } from '../hooks/usePaymentPermission'
-import { formatRupees } from '../utils/payment'
+import { useFeeEditPermission } from '../hooks/useFeeEditPermission'
+import { apiErrorCode, formatRupees } from '../utils/payment'
 import './InstantPauseModal.css'
 import './FollowUpModal.css'
+import { bookableDoctors } from '../utils/doctor'
 
 /** The done / ongoing token the follow-up is booked from */
 export interface FollowUpSource {
@@ -61,7 +62,8 @@ const PICKS: { key: string; label: string; date: () => string }[] = [
 const FollowUpModal: FC<Props> = ({ source, onClose, onCreated }) => {
   const { activeContext } = useAppContext()
   const clinicId = activeContext?.medicalCenter?.id
-  const { canMark: canEditFee } = usePaymentPermission()
+  // Follow-up fee override: same rule as any fee edit (switch payments.editFee + the person allowed)
+  const { canEditFee, refresh: refreshFeeEdit } = useFeeEditPermission()
 
   const [pick, setPick] = useState<string>('1w')
   const [date, setDate] = useState(() => PICKS[1].date())
@@ -85,7 +87,7 @@ const FollowUpModal: FC<Props> = ({ source, onClose, onCreated }) => {
   // Doctors at this clinic (a failed list just leaves the source doctor)
   useEffect(() => {
     if (!clinicId) return
-    getDoctors(clinicId).then(r => { if (r.success) setDoctors(r.data) }).catch(() => { })
+    getDoctors(clinicId).then(r => { if (r.success) setDoctors(bookableDoctors(r.data)) }).catch(() => { })
   }, [clinicId])
 
   // Sessions for the picked doctor and day
@@ -147,6 +149,7 @@ const FollowUpModal: FC<Props> = ({ source, onClose, onCreated }) => {
       if (res.success) onCreated(res.data)
     } catch (err) {
       setError(errMsg(err, "Couldn't book the follow-up. Check your connection and try again."))
+      if (apiErrorCode(err) === 'FEE_EDIT_NOT_ALLOWED') { setEditFee(false); refreshFeeEdit() }
     } finally {
       setSaving(false)
     }
@@ -169,7 +172,7 @@ const FollowUpModal: FC<Props> = ({ source, onClose, onCreated }) => {
           <button type="button" className="fu-close" onClick={onClose} aria-label="Close">✕</button>
         </div>
 
-        <div className="fu-body">
+        <div className="fu-body modal-body-scroll">
           {/* When */}
           <section>
             <span className="fu-label">Come back in</span>

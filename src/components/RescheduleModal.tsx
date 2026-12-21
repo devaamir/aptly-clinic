@@ -9,6 +9,7 @@ import { isPaid, methodLabel, paidAmountLabel } from '../utils/payment'
 import { parseMoveError } from '../utils/move'
 import './InstantPauseModal.css'
 import './FollowUpModal.css'
+import { bookableDoctors } from '../utils/doctor'
 
 /** The waiting / skipped token being moved */
 export interface MoveSource {
@@ -83,7 +84,7 @@ const RescheduleModal: FC<Props> = ({ source, onClose, onMoved, onStale }) => {
 
   useEffect(() => {
     if (!clinicId) return
-    getDoctors(clinicId).then(r => { if (r.success) setDoctors(r.data) }).catch(() => { })
+    getDoctors(clinicId).then(r => { if (r.success) setDoctors(bookableDoctors(r.data)) }).catch(() => { })
   }, [clinicId])
 
   // Sessions for the picked doctor and day; the token's own session that day can't be picked
@@ -153,7 +154,7 @@ const RescheduleModal: FC<Props> = ({ source, onClose, onMoved, onStale }) => {
           <button type="button" className="fu-close" onClick={onClose} disabled={saving} aria-label="Close">✕</button>
         </div>
 
-        <div className="fu-body">
+        <div className="fu-body modal-body-scroll">
           <section>
             <span className="fu-label">Move to</span>
             <div className="fu-chips" role="radiogroup" aria-label="New date">
