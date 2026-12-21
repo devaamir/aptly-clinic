@@ -293,3 +293,12 @@
   font: 500 14px 'Manrope', sans-serif; color: #1C1E22;
 }
 .pay-fee-fields input[aria-invalid="true"] { border-color: #F04438; }
+
+/* Consultation fee changed for one visit (payments.editFee) */
+.pay-fee-badge {
+  display: inline-flex; align-items: center;
+  margin-left: 2px; padding: 0 6px; border-radius: 999px;
+  background: #FFFAEB; color: #B54708;
+  font: 600 11px/18px 'Manrope', sans-serif; white-space: nowrap;
+}
+.pay-fee-change { display: inline-block; margin-top: 8px; }

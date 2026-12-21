@@ -112,7 +112,7 @@ const EditPatientModal: FC<EditPatientModalProps> = ({ patient, appointmentId, o
           <button className="sch-close" onClick={onClose}>✕</button>
         </div>
         <div className="sch-divider" />
-        <div className="sch-body">
+        <div className="sch-body modal-body-scroll">
           <div className="sch-form-row">
             <FormField label="Phone Number" prefix="+91" value={patient.phoneNumber} readOnly disabled showRequired={false} />
             <FormField

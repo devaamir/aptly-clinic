@@ -106,6 +106,28 @@
 
 body {
   margin: 0;
+  /* The app's own text (menus, labels, buttons, headings) can't be selected; only data people entered can */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Selectable: form fields, and data people entered (patient / doctor / clinic details, notes).
+   Mark a new spot with className="selectable". */
+input,
+textarea,
+[contenteditable="true"],
+.selectable,
+.selectable *,
+.apt-patient-name, .apt-patient-phone, .apt-detail-name, .apt-detail-id, .apt-detail-info-value, .apt-unconf-sub,
+.pat-name, .pat-phone,
+.ub-name, .ub-phone, .ub-note,
+.pay-ev-note, .pay-note-pop,
+.doc-name, .doc-text, .dp-name, .dp-info-value,
+.st-info-value,
+.dbp-apt-name,
+.modal-name {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 #root {

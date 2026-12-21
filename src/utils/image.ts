@@ -63,3 +63,35 @@ export const imageFileError = (file: File | null | undefined): string | null => 
   if (file.size > LIMIT) return `This image is ${mbText(file.size)} MB. Please choose a picture under ${MAX_IMAGE_MB} MB.`
   return null
 }
+
+
+/** The server keeps logos at 1024px on the long side, so shrinking to that size loses nothing */
+const LOGO_LONG_SIDE = 1024
+
+/**
+ * prepareImage for logos. Files under the limit (and SVGs) come back untouched. A bigger logo is
+ * first resized to LOGO_LONG_SIDE as PNG so transparency is kept; only if that is still too big
+ * does it fall back to prepareImage (JPEG on white).
+ */
+export const prepareLogo = async (file: File): Promise<Prepared> => {
+  if (file.type === 'image/svg+xml' || !needsCompression(file)) return { file }
+  const started = Date.now()
+  try {
+    const bitmap = await createImageBitmap(file)
+    const scale = Math.min(1, LOGO_LONG_SIDE / Math.max(bitmap.width, bitmap.height))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.round(bitmap.width * scale)
+    canvas.height = Math.round(bitmap.height * scale)
+    const ctx = canvas.getContext('2d')
+    if (ctx) ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    bitmap.close()
+    const blob = ctx ? await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/png')) : null
+    if (blob && blob.size <= LIMIT) {
+      // Same minimum loader time as photos, so the "Compressing" state doesn't just flash
+      await new Promise(r => setTimeout(r, Math.max(0, MIN_LOADER_MS - (Date.now() - started))))
+      const name = file.name.replace(/\.\w+$/, '') + '.png'
+      return { file: new File([blob], name, { type: 'image/png', lastModified: Date.now() }) }
+    }
+  } catch { /* fall back below */ }
+  return prepareImage(file)
+}

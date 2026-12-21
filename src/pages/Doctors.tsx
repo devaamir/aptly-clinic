@@ -4,8 +4,9 @@ import DoctorSchedules from './DoctorSchedules'
 import InputBox from '../components/InputBox'
 import Modal from '../components/Modal'
 import DoctorFormModal from '../components/DoctorFormModal'
+import DoctorStatusModal from '../components/DoctorStatusModal'
 import { getDoctors, getDoctor, deleteDoctor } from '../services/api'
-import type { AppointmentDoctor, DoctorDetail } from '../services/types'
+import type { AppointmentDoctor, DoctorDetail, DoctorStatusResult, StatusActor } from '../services/types'
 import { useAppContext } from '../context/AppContext'
 import searchIcon from '../assets/icons/search-icon.svg'
 import sortIcon from '../assets/icons/sort-icon.svg'
@@ -18,8 +19,8 @@ import dotsIcon from '../assets/icons/3dots-icon.svg'
 import doctorProfileImg from '../assets/images/doctor-profile.png'
 import folderIcon from '../assets/images/folder-icon.png'
 import './Doctors.css'
-import { useFeature } from '../context/FeaturesContext'
-import { firstSpecialtyName } from '../utils/doctor'
+import { useFeature, useFeatures } from '../context/FeaturesContext'
+import { firstSpecialtyName, apiError, formatDateTime } from '../utils/doctor'
 
 interface Doctor {
   id: string
@@ -31,6 +32,11 @@ interface Doctor {
   email: string
   experience: string
   status: 'Active' | 'Inactive'
+  pending: boolean          // invitation not accepted yet
+  hasAppointments: boolean  // any appointment at this clinic, any status
+  disabledAt: string | null
+  disabledBy: StatusActor | null
+  disableReason: string | null
 }
 
 const mapDoctor = (d: AppointmentDoctor): Doctor => ({
@@ -42,8 +48,17 @@ const mapDoctor = (d: AppointmentDoctor): Doctor => ({
   phone: d.phoneNumber || '',
   email: d.emailAddress,
   experience: `${d.yearsOfExperience} yrs`,
-  status: 'Active',
+  status: d.status === 'inactive' ? 'Inactive' : 'Active',
+  pending: d.invitationStatus === 'pending',
+  hasAppointments: d.hasAppointments === true,
+  disabledAt: d.disabledAt ?? null,
+  disabledBy: d.disabledBy ?? null,
+  disableReason: d.disableReason ?? null,
 })
+
+/** "Disabled 16 Dec 2026, 7:14 PM by Sarah" */
+const disabledLine = (d: Doctor) =>
+  d.disabledAt ? `Disabled ${formatDateTime(d.disabledAt)}${d.disabledBy ? ` by ${d.disabledBy.name}` : ''}` : ''
 
 const statusProps = {
   Active: { bgColor: '#ECFDF3', textColor: '#027A48', dotColor: '#12B76A' },
@@ -59,14 +74,23 @@ const Doctors: FC<{
   onTabChange: (t: DoctorsTab) => void
 }> = ({ onViewProfile, tab, onTabChange }) => {
   const { activeContext } = useAppContext()
+  const isManager = activeContext?.role === 'medical-center-manager'
+  const disableOn = useFeature('doctors.disable')
+  const { refresh: refreshFeatures } = useFeatures()
   const [doctors, setDoctors] = useState<Doctor[]>([])
   const [loading, setLoading] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
   const [showAdd, setShowAdd] = useState(false)
-  const [toast, setToast] = useState<string | null>(null)
+  const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Doctor | null>(null)
   const [deleteLoading, setDeleteLoading] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [statusTarget, setStatusTarget] = useState<{ doctor: Doctor; mode: 'disable' | 'enable' } | null>(null)
   const [openMenuId, setOpenMenuId] = useState<string | null>(null)
+  const openProfile = (doctorUuid: string) => {
+    setOpenMenuId(null)
+    getDoctor(doctorUuid).then(r => { if (r.success) onViewProfile(r.data) }).catch(() => {})
+  }
   const [reloadKey, setReloadKey] = useState(0)
   const menuRef = useRef<HTMLDivElement>(null)
 
@@ -83,7 +107,8 @@ const Doctors: FC<{
   useEffect(() => {
     setLoading(true)
     getDoctors(activeContext?.medicalCenter.id)
-      .then(res => { if (res.success) setDoctors(res.data.map(mapDoctor)) })
+      // The server sends a doctor once per pending invitation; list each doctor once
+      .then(res => { if (res.success) setDoctors(res.data.filter((d, i, all) => all.findIndex(x => x.id === d.id) === i).map(mapDoctor)) })
       .catch(() => {})
       .finally(() => setLoading(false))
   }, [activeContext?.medicalCenter.id, reloadKey])
@@ -91,11 +116,49 @@ const Doctors: FC<{
   const handleDelete = async () => {
     if (!deleteTarget) return
     setDeleteLoading(true)
+    setDeleteError(null)
     try {
       await deleteDoctor(deleteTarget.doctorUuid, activeContext!.medicalCenter.id)
       setDoctors(prev => prev.filter(d => d.doctorUuid !== deleteTarget.doctorUuid))
       setDeleteTarget(null)
-    } catch { /* silent */ } finally { setDeleteLoading(false) }
+      setToast({ message: `${deleteTarget.name} removed from this clinic`, ok: true })
+    } catch (err) {
+      const e = apiError(err, "Couldn't delete the doctor. Check your connection and try again.")
+      if (e.code === 'DOCTOR_HAS_APPOINTMENTS' || e.code === 'DOCTOR_NOT_FOUND') {
+        // Someone booked (or removed) meanwhile: the row is out of date
+        setDeleteTarget(null)
+        setToast({ message: e.message, ok: false })
+        setReloadKey(k => k + 1)
+      } else {
+        setDeleteError(e.message)
+      }
+    } finally { setDeleteLoading(false) }
+  }
+
+  const closeDelete = () => { setDeleteTarget(null); setDeleteError(null) }
+
+  const handleStatusDone = (r: DoctorStatusResult) => {
+    const name = statusTarget?.doctor.name ?? 'Doctor'
+    setDoctors(prev => prev.map(d => d.doctorUuid !== r.doctorId ? d : {
+      ...d,
+      status: r.status === 'inactive' ? 'Inactive' : 'Active',
+      disabledAt: r.disabledAt, disabledBy: r.disabledBy, disableReason: r.disableReason,
+    }))
+    setStatusTarget(null)
+    const n = r.cancelledAppointmentCount
+    setToast({
+      ok: true,
+      message: r.status === 'inactive'
+        ? `${name} disabled${n > 0 ? `. ${n} upcoming appointment${n === 1 ? '' : 's'} cancelled` : ''}`
+        : `${name} enabled`,
+    })
+  }
+
+  const handleStatusStale = (message: string, code?: string) => {
+    setStatusTarget(null)
+    setToast({ message, ok: false })
+    if (code === 'FEATURE_DISABLED') refreshFeatures()
+    setReloadKey(k => k + 1)
   }
 
   const filtered = doctors.filter(d =>
@@ -190,7 +253,18 @@ const Doctors: FC<{
                   </td>
                 </tr>
               ) : filtered.map(d => (
-                <tr key={d.id}>
+                <tr
+                  key={d.doctorUuid}
+                  className="doc-row"
+                  tabIndex={0}
+                  aria-label={`Open ${d.name}'s profile`}
+                  onClick={() => {
+                    // Selecting the phone or email to copy it shouldn't open the profile
+                    if (window.getSelection()?.toString()) return
+                    openProfile(d.doctorUuid)
+                  }}
+                  onKeyDown={e => { if (e.key === 'Enter' && e.target === e.currentTarget) openProfile(d.doctorUuid) }}
+                >
                   <td className="doc-id">{d.id}</td>
                   <td>
                     <div className="doc-cell">
@@ -206,35 +280,55 @@ const Doctors: FC<{
                       <span className="doc-status-dot" style={{ background: statusProps[d.status].dotColor }} />
                       {d.status}
                     </span>
+                    {d.status === 'Inactive' && d.disabledAt && (
+                      <span className="doc-disabled-info" title={d.disableReason ? `Reason: ${d.disableReason}` : undefined}>
+                        {disabledLine(d)}
+                        {d.disableReason && <span className="doc-disabled-reason">{d.disableReason}</span>}
+                      </span>
+                    )}
                   </td>
                   <td>
-                    <div className="doc-menu-wrap" ref={openMenuId === d.id ? menuRef : null}>
+                    {/* Disable / Delete only; the row itself opens the profile */}
+                    <div className="doc-menu-wrap" ref={openMenuId === d.doctorUuid ? menuRef : null} onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
                       <button
                         className="pat-dots-btn"
-                        onClick={() => setOpenMenuId(prev => prev === d.id ? null : d.id)}
+                        onClick={() => setOpenMenuId(prev => prev === d.doctorUuid ? null : d.doctorUuid)}
                       >
                         <img src={dotsIcon} alt="more" />
                       </button>
-                      {openMenuId === d.id && (
+                      {openMenuId === d.doctorUuid && (
                         <div className="doc-dropdown">
-                          <button
-                            className="doc-dropdown-item"
-                            onClick={() => {
-                              setOpenMenuId(null)
-                              getDoctor(d.doctorUuid).then(r => { if (r.success) onViewProfile(r.data) }).catch(() => {})
-                            }}
-                          >
-                            View Profile
-                          </button>
-                          <button
-                            className="doc-dropdown-item doc-dropdown-item--danger"
-                            onClick={() => {
-                              setOpenMenuId(null)
-                              setDeleteTarget(d)
-                            }}
-                          >
-                            Delete
-                          </button>
+                          {disableOn && isManager && !d.pending && (
+                            <button
+                              className="doc-dropdown-item"
+                              onClick={() => {
+                                setOpenMenuId(null)
+                                setStatusTarget({ doctor: d, mode: d.status === 'Inactive' ? 'enable' : 'disable' })
+                              }}
+                            >
+                              {d.status === 'Inactive' ? 'Enable' : 'Disable'}
+                            </button>
+                          )}
+                          {disableOn && d.hasAppointments ? (
+                            <button
+                              className="doc-dropdown-item doc-dropdown-item--danger"
+                              disabled
+                              title="This doctor has appointments at this clinic, so they can't be deleted. Disable them instead."
+                            >
+                              Delete
+                              <span className="doc-dropdown-hint">Has appointments{isManager ? ', disable instead' : ''}</span>
+                            </button>
+                          ) : (
+                            <button
+                              className="doc-dropdown-item doc-dropdown-item--danger"
+                              onClick={() => {
+                                setOpenMenuId(null)
+                                setDeleteTarget(d)
+                              }}
+                            >
+                              Delete
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -250,25 +344,36 @@ const Doctors: FC<{
         <DoctorFormModal
           onClose={() => setShowAdd(false)}
           onCreated={(d, added) => {
-            setDoctors(prev => [mapDoctor(d), ...prev])
-            setToast(added.length
+            setDoctors(prev => [mapDoctor(d), ...prev.filter(x => x.doctorUuid !== d.id)])
+            setToast({ ok: true, message: added.length
               ? `Doctor added successfully. Added to clinic: ${added.map(s => s.name).join(', ')}`
-              : 'Doctor added successfully')
+              : 'Doctor added successfully' })
           }}
         />
       )}
 
-      {toast && <Toast message={toast} onClose={() => setToast(null)} icon={<img src={verifyTickGreen} alt="" />} />}
+      {toast && <Toast key={toast.message} message={toast.message} onClose={() => setToast(null)} duration={toast.ok ? 3000 : 5000} icon={toast.ok ? <img src={verifyTickGreen} alt="" /> : undefined} />}
+
+      {statusTarget && (
+        <DoctorStatusModal
+          doctor={statusTarget.doctor}
+          mode={statusTarget.mode}
+          onClose={() => setStatusTarget(null)}
+          onDone={handleStatusDone}
+          onStale={handleStatusStale}
+        />
+      )}
 
       {deleteTarget && (
-        <Modal onClose={() => setDeleteTarget(null)} autoSize>
+        <Modal onClose={deleteLoading ? () => {} : closeDelete} autoSize>
           <div style={{ width: 380, padding: 24, textAlign: 'center' }}>
             <h3 style={{ margin: '0 0 8px', fontSize: 16, fontWeight: 700, color: '#0A0A0A', fontFamily: 'Manrope' }}>Delete Doctor</h3>
             <p style={{ margin: '0 0 20px', fontSize: 13, color: '#636A79', fontFamily: 'Manrope' }}>
               Are you sure you want to remove <strong>{deleteTarget.name}</strong> from this clinic? This action cannot be undone.
             </p>
+            {deleteError && <p className="doc-status-modal-error" style={{ textAlign: 'left' }}>{deleteError}</p>}
             <div style={{ display: 'flex', gap: 10 }}>
-              <button className="ip-btn ip-cancel" style={{ flex: 1 }} onClick={() => setDeleteTarget(null)} disabled={deleteLoading}>Cancel</button>
+              <button className="ip-btn ip-cancel" style={{ flex: 1 }} onClick={closeDelete} disabled={deleteLoading}>Cancel</button>
               <button className="ip-btn ip-submit" style={{ flex: 1, background: '#F04438' }} onClick={handleDelete} disabled={deleteLoading}>
                 {deleteLoading ? 'Deleting...' : 'Delete'}
               </button>

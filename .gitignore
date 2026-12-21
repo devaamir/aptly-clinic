@@ -24,3 +24,9 @@ dev-dist
 *.sln
 *.sw?
 .env
+
+# Markdown files (never commit)
+*.md
+
+# TypeScript build info
+*.tsbuildinfo

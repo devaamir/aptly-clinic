@@ -464,6 +464,8 @@
 /* Table */
 .qm-table-wrapper {
   overflow-y: auto;
+  /* The header above collapses while scrolling; don't let the browser re-anchor the scroll */
+  overflow-anchor: none;
   background: #fff;
   flex: 1;
   min-height: 0;

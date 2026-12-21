@@ -11,13 +11,15 @@ import { useAppContext } from '../context/AppContext'
 import Modal from '../components/Modal'
 import Toast from '../components/Toast'
 import FollowUpSettings from '../components/FollowUpSettings'
+import FeeEditSettings from '../components/FeeEditSettings'
 import ClinicPhotos from '../components/ClinicPhotos'
+import ClinicLogo from '../components/ClinicLogo'
 import './Settings.css'
 import './Doctors.css'
 import { useFeature, useFeatures } from '../context/FeaturesContext'
 
-type SettingsTab = 'Clinic Profile' | 'Photos' | 'Follow-ups' | 'Consulting Rooms' | 'Notifications' | 'Security' | 'Billing' | 'Integrations'
-const tabs: SettingsTab[] = ['Clinic Profile', 'Photos', 'Follow-ups', 'Consulting Rooms', 'Notifications', 'Security', 'Billing', 'Integrations']
+type SettingsTab = 'Clinic Profile' | 'Photos' | 'Follow-ups' | 'Payments' | 'Consulting Rooms' | 'Notifications' | 'Security' | 'Billing' | 'Integrations'
+const tabs: SettingsTab[] = ['Clinic Profile', 'Photos', 'Follow-ups', 'Payments', 'Consulting Rooms', 'Notifications', 'Security', 'Billing', 'Integrations']
 
 const InfoRow: FC<{ label: string; value: string; editing?: boolean; onChange?: (v: string) => void; multiline?: boolean; error?: string; digitsOnly?: boolean; prefix?: string; placeholder?: string }> = ({ label, value, editing, onChange, multiline, error, digitsOnly, prefix, placeholder }) => (
   <div className="st-info-row">
@@ -180,9 +182,14 @@ const Settings: FC = () => {
   const followUpsOn = useFeature('followUps')
   const open24On = useFeature('open24Hours')
   const { refresh: refreshFeatures } = useFeatures()
-  // Photos: managers edit, staff view, doctors don't see it
-  const photosOn = useFeature('clinicPhotos') && !!activeContext && activeContext.role !== 'doctor'
-  const visibleTabs = tabs.filter(t => (t !== 'Follow-ups' || followUpsOn) && (t !== 'Photos' || photosOn))
+  // Photos tab (logo + gallery): managers edit, staff view, doctors don't see it
+  const staffOrManager = !!activeContext && activeContext.role !== 'doctor'
+  const galleryOn = useFeature('clinicPhotos') && staffOrManager
+  const logoOn = useFeature('clinicLogo') && staffOrManager
+  const photosOn = galleryOn || logoOn
+  // Payments tab: who can change one appointment's fee. Managers only, and only with the switch on
+  const feeEditTabOn = useFeature('payments.editFee') && activeContext?.role === 'medical-center-manager'
+  const visibleTabs = tabs.filter(t => (t !== 'Follow-ups' || followUpsOn) && (t !== 'Photos' || photosOn) && (t !== 'Payments' || feeEditTabOn))
   // The switch can turn off while the tab is open (e.g. FEATURE_DISABLED): fall back to the profile
   useEffect(() => { if (!visibleTabs.includes(activeTab)) setActiveTab('Clinic Profile') }, [visibleTabs, activeTab])
   const [editing, setEditing] = useState(false)
@@ -310,6 +317,7 @@ const Settings: FC = () => {
             latitude: parseFloat(draft.lat) || 0,
             longitude: parseFloat(draft.lng) || 0,
             profilePicture: newAvatar,
+            ...(res.data?.logo !== undefined ? { logo: res.data.logo } : {}),
             isOpen24Hours: newOpen24,
             specialties: contextSpecialties.filter(s => draft.specialties.includes(s.name)),
           }
@@ -553,8 +561,14 @@ const Settings: FC = () => {
         {activeTab === 'Follow-ups' && !followUpsOn && (
           <div className="st-placeholder">Follow-ups aren't enabled for this clinic.</div>
         )}
-        {activeTab === 'Photos' && photosOn && <ClinicPhotos />}
-        {activeTab !== 'Clinic Profile' && activeTab !== 'Billing' && activeTab !== 'Follow-ups' && activeTab !== 'Photos' && (
+        {activeTab === 'Payments' && feeEditTabOn && <FeeEditSettings />}
+        {activeTab === 'Photos' && photosOn && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+            {galleryOn && <ClinicPhotos />}
+            {logoOn && <ClinicLogo />}
+          </div>
+        )}
+        {activeTab !== 'Clinic Profile' && activeTab !== 'Billing' && activeTab !== 'Follow-ups' && activeTab !== 'Photos' && activeTab !== 'Payments' && (
           <div className="st-placeholder">{activeTab} settings coming soon.</div>
         )}
       </div>

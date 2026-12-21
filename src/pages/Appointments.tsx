@@ -11,7 +11,6 @@ import EditPatientModal from '../components/EditPatientModal'
 import Toast from '../components/Toast'
 import PaymentToggle from '../components/PaymentToggle'
 import CancelPaidTokenModal from '../components/CancelPaidTokenModal'
-import FollowUpModal from '../components/FollowUpModal'
 import FollowUpTag from '../components/FollowUpTag'
 import MoveTag from '../components/MoveTag'
 import RescheduleModal from '../components/RescheduleModal'
@@ -30,6 +29,7 @@ import type { Appointment as ApiAppointment, Patient as ApiPatient } from '../se
 import searchIcon from '../assets/icons/search-icon.svg'
 import sortIcon from '../assets/icons/sort-icon.svg'
 import reloadIcon from '../assets/icons/reload-icon.svg'
+import calendarIcon from '../assets/icons/calendar.svg'
 import addIcon from '../assets/icons/add-icon-white.svg'
 import dotsIcon from '../assets/icons/3dots-icon.svg'
 import './Appointments.css'
@@ -378,19 +378,37 @@ const Appointments: FC = () => {
           </div>
           <div className="apt-filters">
             <div className="apt-filter-group">
-              {(['Today', 'Tomorrow', 'This Week', 'Date', 'Date Range'] as Filter[]).map(f => (
-                <button
-                  key={f}
-                  className={`apt-filter-btn ${filter === f ? 'active' : ''}`}
-                  onClick={() => {
-                    setFilter(f)
+              {(() => {
+                const short = (d: string) => new Date(d).toLocaleDateString('en-US', { month: 'short', day: '2-digit' })
+                // showPicker needs a user gesture and isn't in every browser; the calendar button is the fallback
+                const openPicker = (f: Filter) => {
+                  try {
                     if (f === 'Date') filterDateRef.current?.showPicker()
                     if (f === 'Date Range') filterRangeStartRef.current?.showPicker()
-                  }}
-                >
-                  {f === 'Date' && filterDate ? new Date(filterDate).toLocaleDateString('en-US', { month: 'short', day: '2-digit' }) : f === 'Date Range' && filterRangeStart && filterRangeEnd ? `${new Date(filterRangeStart).toLocaleDateString('en-US', { month: 'short', day: '2-digit' })} – ${new Date(filterRangeEnd).toLocaleDateString('en-US', { month: 'short', day: '2-digit' })}` : f}
-                </button>
-              ))}
+                  } catch { /* the calendar button opens it */ }
+                }
+                const label = (f: Filter) => f === 'Date' && filterDate ? `Date: ${short(filterDate)}`
+                  : f === 'Date Range' && filterRangeStart && filterRangeEnd ? `${short(filterRangeStart)} – ${short(filterRangeEnd)}`
+                  : f === 'Date' ? 'Pick a date…' : f === 'Date Range' ? 'Pick a date range…' : f
+                return (
+                  <>
+                    <select
+                      className={`apt-filter-select${filter !== 'Today' ? ' active' : ''}`}
+                      aria-label="Date"
+                      value={filter}
+                      onChange={e => { const f = e.target.value as Filter; setFilter(f); openPicker(f) }}
+                    >
+                      {(['Today', 'Tomorrow', 'This Week', 'Date', 'Date Range'] as Filter[]).map(f => <option key={f} value={f}>{label(f)}</option>)}
+                    </select>
+                    {(filter === 'Date' || filter === 'Date Range') && (
+                      <button type="button" className="apt-icon-btn" title={filter === 'Date' ? 'Change date' : 'Change date range'}
+                        aria-label={filter === 'Date' ? 'Change date' : 'Change date range'} onClick={() => openPicker(filter)}>
+                        <img src={calendarIcon} alt="" width={16} height={16} />
+                      </button>
+                    )}
+                  </>
+                )
+              })()}
               {/* Hidden date pickers */}
               <input ref={filterDateRef} type="date" style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }}
                 onChange={e => setFilterDate(e.target.value)} />
@@ -401,41 +419,42 @@ const Appointments: FC = () => {
             </div>
             {/* Payment filter + refresh sit together on the right */}
             <div className="apt-filters-right">
-            {unconfirmedOn && <div className="apt-filter-group" role="group" aria-label="Booking type">
-              {([['all', 'All bookings'], ['unconfirmed', 'Unconfirmed']] as const).map(([k, label]) => (
-                <button
-                  key={k}
-                  className={`apt-filter-btn ${listType === k ? 'active' : ''}`}
-                  aria-pressed={listType === k}
-                  title={k === 'unconfirmed' ? "Patients who'll call on the day. No token yet" : undefined}
-                  onClick={() => { if (listType !== k) { setListType(k); setPaymentFilter(null); setPage(1) } }}
+            {unconfirmedOn && (
+              <select
+                className={`apt-filter-select${listType !== 'all' ? ' active' : ''}`}
+                aria-label="Booking type"
+                title="Not confirmed: patients who'll call on the day. No token yet"
+                value={listType}
+                onChange={e => { setListType(e.target.value as typeof listType); setPaymentFilter(null); setPage(1) }}
+              >
+                <option value="all">All bookings</option>
+                <option value="unconfirmed">Not confirmed{unconfCount > 0 ? ` (${unconfCount})` : ''}</option>
+              </select>
+            )}
+            {showingUnconf && (() => {
+              const options: [UnconfirmedStatus[], string][] = [[['open'], 'Waiting'], [['confirmed'], 'Confirmed'], [['cancelled'], 'Cancelled'], [['expired'], "Didn't confirm"], [['open', 'confirmed', 'cancelled', 'expired'], 'All statuses']]
+              const current = unconfStatus.join(',')
+              return (
+                <select
+                  className={`apt-filter-select${current !== 'open,confirmed,cancelled,expired' ? ' active' : ''}`}
+                  aria-label="Not confirmed status"
+                  value={current}
+                  onChange={e => { setUnconfStatus(e.target.value.split(',') as UnconfirmedStatus[]); setPage(1) }}
                 >
-                  {label}
-                  {k === 'unconfirmed' && unconfCount > 0 && <span className="apt-filter-count">{unconfCount}</span>}
-                </button>
-              ))}
-            </div>}
-            {showingUnconf && <div className="apt-filter-group" role="group" aria-label="Unconfirmed status">
-              {([[['open'], 'Waiting'], [['confirmed'], 'Confirmed'], [['cancelled'], 'Cancelled'], [['expired'], "Didn't confirm"], [['open', 'confirmed', 'cancelled', 'expired'], 'All']] as [UnconfirmedStatus[], string][]).map(([st, label]) => {
-                const on = st.join(',') === unconfStatus.join(',')
-                return (
-                  <button key={label} className={`apt-filter-btn ${on ? 'active' : ''}`} aria-pressed={on}
-                    onClick={() => { if (!on) { setUnconfStatus(st); setPage(1) } }}>{label}</button>
-                )
-              })}
-            </div>}
-            {paymentsOn && !showingUnconf && <div className="apt-filter-group" role="group" aria-label="Payment">
-              {paymentFilters.map(([k, label]) => (
-                <button
-                  key={label}
-                  className={`apt-filter-btn ${paymentFilter === k ? 'active' : ''}`}
-                  aria-pressed={paymentFilter === k}
-                  onClick={() => { if (paymentFilter !== k) { setPaymentFilter(k); setPage(1) } }}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>}
+                  {options.map(([st, label]) => <option key={label} value={st.join(',')}>{label}</option>)}
+                </select>
+              )
+            })()}
+            {paymentsOn && !showingUnconf && (
+              <select
+                className={`apt-filter-select${paymentFilter !== null ? ' active' : ''}`}
+                aria-label="Payment"
+                value={paymentFilter ?? ''}
+                onChange={e => { setPaymentFilter((e.target.value || null) as PaymentFilter); setPage(1) }}
+              >
+                {paymentFilters.map(([k, label]) => <option key={label} value={k ?? ''}>{label}</option>)}
+              </select>
+            )}
             <div className="apt-icon-group">
               {/* <button className="apt-icon-btn"><img src={sortIcon} alt="sort" /></button> */}
               <button className="apt-icon-btn" onClick={() => { setPage(1); fetchAppointments(1) }}><img src={reloadIcon} alt="reload" /></button>
@@ -646,7 +665,7 @@ const Appointments: FC = () => {
 
           {selected.kind === 'unconfirmed' && selectedUnconf ? (
             <>
-              <h3 className="apt-section-title">Unconfirmed booking</h3>
+              <h3 className="apt-section-title">Not confirmed booking</h3>
               <div className="apt-detail-card">
                 <div className="apt-detail-card-row">
                   <Badge text={selected.status} {...statusProps[selected.status]} />
@@ -824,25 +843,23 @@ const Appointments: FC = () => {
         </SlidePanel>
       )}
 
-      {followUpFor?.uuid && followUpFor.doctorId && (
-        <FollowUpModal
-          source={{
-            appointmentId: followUpFor.uuid,
-            tokenNumber: followUpFor.token,
-            appointmentDate: followUpFor.rawDate,
-            patientName: followUpFor.patient,
-            doctorId: followUpFor.doctorId,
-            doctorName: followUpFor.doctor,
-          }}
+      {followUpFor?.uuid && (
+        <ScheduleAppointmentModal
+          followUpOf={followUpFor.uuid}
+          initialDoctorId={followUpFor.doctorId}
+          initialPhone={followUpFor.phone}
+          initialPatient={followUpFor.patientId ? {
+            id: followUpFor.patientId, name: followUpFor.patient, phoneNumber: followUpFor.phone,
+            gender: followUpFor.rawGender ?? null, dateOfBirth: followUpFor.rawDob ?? null,
+          } as ApiPatient : undefined}
           onClose={() => setFollowUpFor(null)}
           onCreated={created => {
             const srcId = followUpFor.uuid
             const link = { id: created.id, tokenNumber: created.tokenNumber, appointmentDate: created.appointmentDate, tokenStatus: created.tokenStatus, doctor: { id: created.doctor.id, name: created.doctor.name } }
-            setSelected(cur => (cur && cur.uuid === srcId ? { ...cur, followUp: { ...cur.followUp, followUps: [link, ...(cur.followUp?.followUps ?? [])] } } : cur))
-            setFollowUpFor(null)
-            setToast(`Follow-up booked: Token ${String(created.tokenNumber).padStart(2, '0')}, ${shortDay(created.appointmentDate)} · ${created.doctor.name}${created.followUpFee === 0 ? ' (free)' : ''}`)
+            if (created.followUpOf?.id === srcId) setSelected(cur => (cur && cur.uuid === srcId ? { ...cur, followUp: { ...cur.followUp, followUps: [link, ...(cur.followUp?.followUps ?? [])] } } : cur))
             fetchAppointments()
           }}
+          onUnconfirmedSaved={() => fetchAppointments(page)}
         />
       )}
 

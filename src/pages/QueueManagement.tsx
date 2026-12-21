@@ -13,8 +13,6 @@ import CancelPaidTokenModal from '../components/CancelPaidTokenModal'
 import { usePaymentPermission } from '../hooks/usePaymentPermission'
 import { useFeatures } from '../context/FeaturesContext'
 import { isPaid, cancelledToast, needsRefundDecision, pickPayment, isFreeFollowUp } from '../utils/payment'
-import FollowUpModal from '../components/FollowUpModal'
-import type { FollowUpSource } from '../components/FollowUpModal'
 import FollowUpTag from '../components/FollowUpTag'
 import MoveTag from '../components/MoveTag'
 import RescheduleModal from '../components/RescheduleModal'
@@ -182,6 +180,12 @@ const formatTo12h = (time: string) => {
   return `${h12}:${m.toString().padStart(2, '0')} ${ampm}`
 }
 
+// Table scroll that hides / shows the header and stats (see handleScroll)
+const HEADER_HIDE_AT = 80
+const HEADER_SHOW_AT = 20
+/** More than the height the hidden header and stats give back to the table */
+const HEADER_COLLAPSE_ROOM = 160
+
 const QueueManagement: FC = () => {
   const { activeContext, activeDoctor, todayDoctors, setTodayDoctors } = useAppContext()
   const isCacheFresh = (medicalCenterId: string) =>
@@ -228,15 +232,18 @@ const QueueManagement: FC = () => {
     el.scrollBy({ left: dir * Math.max(200, el.clientWidth * 0.7), behavior: 'smooth' })
   }
 
+  // Hiding the header makes the table taller, which shrinks how far it can scroll. With a single
+  // threshold that pulled scrollTop back under it, the header came back, and the two kept
+  // flipping on their own (seen with a few rows more than fit, e.g. on Windows screens).
+  // So: hide only when there's room to stay scrolled after hiding, and show/hide at different points.
   const handleScroll = useCallback(() => {
     const el = scrollRef.current
     if (!el) return
     const currentY = el.scrollTop
-    if (currentY > 60) {
-      setHeaderHidden(true)
-    } else {
-      setHeaderHidden(false)
-    }
+    const maxScroll = el.scrollHeight - el.clientHeight
+    setHeaderHidden(hidden => hidden
+      ? currentY > HEADER_SHOW_AT
+      : currentY > HEADER_HIDE_AT && maxScroll > HEADER_HIDE_AT + HEADER_COLLAPSE_ROOM)
     lastScrollY.current = currentY
   }, [])
 
@@ -366,7 +373,8 @@ const QueueManagement: FC = () => {
   const editPatientOn = isEnabled('editPatient')
   const [editingPatient, setEditingPatient] = useState<Patient | null>(null)
   // Follow-up booked from a done / ongoing token
-  const [followUpFrom, setFollowUpFrom] = useState<(FollowUpSource & { token: string }) | null>(null)
+  // Follow-up from a done / ongoing row: opens Schedule Appointment on its Follow-up tab
+  const [followUpFrom, setFollowUpFrom] = useState<Patient | null>(null)
   // Tracks which session keys have received at least one SSE message.
   // Until the first message arrives we don't know the real server state,
   // so we must not default to NOT_STARTED.
@@ -995,12 +1003,12 @@ const QueueManagement: FC = () => {
                         <td>
                           <div className="patient-cell">
                             <img src={p.avatar} alt={p.name} className="patient-avatar" />
-                            {p.name}
+                            <span className="selectable">{p.name}</span>
                             {p.followUp && isEnabled('followUps') && <FollowUpTag info={p.followUp} />}
                             {p.move && <MoveTag info={p.move} side="from" />}
                           </div>
                         </td>
-                        <td>{p.phone}</td>
+                        <td className="selectable">{p.phone}</td>
                         <td>{getEstimatedTime(patients, idx, session.avgInterval)}</td>
                         <td>{p.move?.movedTo ? <MoveTag info={p.move} side="to" /> : <Badge text={p.status} {...statusBadgeProps[p.status]} />}</td>
                         {paymentsOn && (
@@ -1051,15 +1059,7 @@ const QueueManagement: FC = () => {
                                 className="qm-icon-btn dots-btn qm-print-btn"
                                 title="Book follow-up"
                                 aria-label="Book follow-up"
-                                onClick={() => setFollowUpFrom({
-                                  appointmentId: p.appointmentId,
-                                  token: p.token,
-                                  tokenNumber: p.token,
-                                  appointmentDate: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
-                                  patientName: p.name,
-                                  doctorId: doctor.apiId,
-                                  doctorName: doctor.name,
-                                })}
+                                onClick={() => setFollowUpFrom(p)}
                               >
                                 <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                                   <rect x="3" y="4" width="18" height="17" rx="2" />
@@ -1254,24 +1254,28 @@ const QueueManagement: FC = () => {
       )}
 
       {followUpFrom && (
-        <FollowUpModal
-          source={followUpFrom}
+        <ScheduleAppointmentModal
+          followUpOf={followUpFrom.appointmentId}
+          initialDoctorId={doctor.apiId}
+          initialPhone={followUpFrom.phone}
+          initialPatient={followUpFrom.patientId ? {
+            id: followUpFrom.patientId, name: followUpFrom.name, phoneNumber: followUpFrom.phone,
+            gender: followUpFrom.gender, dateOfBirth: followUpFrom.dateOfBirth,
+          } as ApiPatient : undefined}
           onClose={() => setFollowUpFrom(null)}
           onCreated={created => {
-            const src = followUpFrom
+            const srcId = created.followUpOf?.id
             const link = {
               id: created.id, tokenNumber: created.tokenNumber, appointmentDate: created.appointmentDate,
               tokenStatus: created.tokenStatus, doctor: { id: created.doctor.id, name: created.doctor.name },
             }
             // Show "Next: 11 Dec · T03" on the source row until the next SSE update
-            setPatientsMap(prev => ({
+            if (srcId) setPatientsMap(prev => ({
               ...prev,
-              [sessionKey]: (prev[sessionKey] ?? []).map(p => p.appointmentId === src.appointmentId
+              [sessionKey]: (prev[sessionKey] ?? []).map(p => p.appointmentId === srcId
                 ? { ...p, followUp: { ...p.followUp, followUps: [link, ...(p.followUp?.followUps ?? [])] } } : p),
             }))
-            const day = new Date(`${created.appointmentDate}T00:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short' })
-            setToast(`Follow-up booked: Token ${String(created.tokenNumber).padStart(2, '0')}, ${day} · ${created.doctor.name}${created.followUpFee === 0 ? ' (free)' : ''}`)
-            setFollowUpFrom(null)
+            reloadQueue()
           }}
         />
       )}

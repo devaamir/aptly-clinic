@@ -39,7 +39,26 @@ export const pickPayment = (p: PaymentInfo | null | undefined): PaymentInfo => (
   followUpFee: p?.followUpFee ?? null,
   followUpFeeReason: p?.followUpFeeReason ?? null,
   followUpFeeOverrideReason: p?.followUpFeeOverrideReason ?? null,
+  consultationFee: p?.consultationFee ?? null,
+  feeReason: p?.feeReason ?? null,
+  feeOverrideReason: p?.feeOverrideReason?.trim() || null,
+  feeOverriddenBy: p?.feeOverriddenBy ?? null,
+  feeOverriddenAt: p?.feeOverriddenAt ?? null,
 })
+
+/** The fee was changed for this appointment only */
+export const isFeeChanged = (p: PaymentInfo | null | undefined) => p?.feeReason === 'override'
+
+export const FEE_MAX = 100000
+export const FEE_REASON_MAX = 100
+/** A whole number of rupees from 0 to 1,00,000 (the server checks it too) */
+export const parseFee = (v: string): number | null => {
+  const n = v.trim() === '' ? NaN : Number(v)
+  return Number.isInteger(n) && n >= 0 && n <= FEE_MAX ? n : null
+}
+/** The error code the server sent (FEE_EDIT_NOT_ALLOWED, FEE_LOCKED…), if any */
+export const apiErrorCode = (err: unknown): string | undefined =>
+  (err as { response?: { data?: { code?: string } } })?.response?.data?.code
 
 /** A free follow-up: nothing to collect, so it's never "unpaid" */
 export const isFreeFollowUp = (p: PaymentInfo | null | undefined) =>
@@ -60,7 +79,7 @@ export const tokenDateLabel = (l: { tokenNumber: number; appointmentDate: string
 export const isRefunded = (p: PaymentInfo | null | undefined) => p?.paymentStatus === 'refunded'
 
 /** Clinic cancellations: the patient isn't at fault, so the money can't be kept */
-export const CLINIC_CANCEL_REASONS: CancelReason[] = ['doctor_leave', 'session_cancelled', 'schedule_changed', 'doctor_removed', 'clinic_other']
+export const CLINIC_CANCEL_REASONS: CancelReason[] = ['doctor_leave', 'session_cancelled', 'schedule_changed', 'doctor_removed', 'doctor_disabled', 'clinic_other']
 export const isClinicCancel = (r: CancelReason | null | undefined) => !!r && CLINIC_CANCEL_REASONS.includes(r)
 
 export const cancelReasonLabel = (r: CancelReason | null | undefined) => ({
@@ -70,6 +89,7 @@ export const cancelReasonLabel = (r: CancelReason | null | undefined) => ({
   session_cancelled: 'Session cancelled',
   schedule_changed: 'Schedule changed',
   doctor_removed: 'Doctor removed',
+  doctor_disabled: 'Doctor disabled',
   clinic_other: 'Clinic',
 } as Record<string, string>)[r ?? ''] ?? ''
 
@@ -95,6 +115,7 @@ const whoWhen = (name: string | undefined, at: string | null | undefined) => {
 export const paidByLabel = (p: PaymentInfo) => whoWhen(p.paidBy?.name, p.paidAt)
 export const refundedByLabel = (p: PaymentInfo) => whoWhen(p.refundedBy?.name, p.refundedAt)
 export const keptByLabel = (p: PaymentInfo) => whoWhen(p.paymentKeptBy?.name, p.paymentKeptAt)
+export const feeChangedByLabel = (p: PaymentInfo) => whoWhen(p.feeOverriddenBy?.name, p.feeOverriddenAt)
 
 /** "Shabna · 11:05 AM" when the method or note was changed after paying, else '' */
 export const editedByLabel = (p: PaymentInfo) =>

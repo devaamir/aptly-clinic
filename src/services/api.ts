@@ -167,6 +167,21 @@ export const getPaymentSettings = () =>
     "/clinics/me/payment-settings"
   );
 
+// Consultation fee edit for one appointment (switch payments.editFee). Always 200; canEditFee is for the signed-in user.
+export const getFeeEditSettings = () =>
+  api.get<{ success: boolean; data: import("./types").FeeEditSettings }>("/clinics/me/fee-edit-settings");
+/** Manager only. Replaces the whole list. 400 INVALID_EDITOR comes with invalidUserIds */
+export const updateFeeEditSettings = (editorUserIds: string[]) =>
+  api.put<{ success: boolean; data: import("./types").FeeEditSettings }>("/clinics/me/fee-edit-settings", { editorUserIds });
+/** Manager only: the staff and doctors who can be picked */
+export const getFeeEditPeople = () =>
+  api.get<{ success: boolean; data: import("./types").FeeEditPerson[] }>("/clinics/me/fee-edit-settings/people");
+/** Unpaid, not cancelled, not a follow-up (400 FOLLOW_UP_FEE: use updateFollowUpFee). Returns id + payment + fee fields */
+export const updateAppointmentFee = (appointmentId: string, fee: number, reason?: string) =>
+  api.patch<{ success: boolean; data: import("./types").PaymentInfo & { id: string } }>(
+    `/appointments/${appointmentId}/fee`, { fee, ...(reason ? { reason } : {}) }
+  );
+
 // Clinic photo gallery (feature "clinicPhotos"). Upload/delete/reorder are manager-only.
 // Errors: { success: false, code, message } with code PHOTO_LIMIT, INVALID_FILE_TYPE,
 // FILE_TOO_LARGE, INVALID_ORDER, FEATURE_DISABLED or NOT_FOUND.
@@ -194,6 +209,29 @@ export const deleteClinicImage = (imageId: string) =>
 export const reorderClinicImages = (ids: string[]) =>
   api.patch<{ success: boolean; data?: import("./types").ClinicImage[] }>("/clinics/me/images/order", { ids });
 
+// Clinic logo (feature "clinicLogo"). Upload/delete are manager-only; staff can read.
+// Errors: { success: false, code, message } with code NO_FILE, INVALID_FILE_TYPE, FILE_TOO_LARGE,
+// IMAGE_TOO_SMALL, INVALID_IMAGE, UPLOAD_FAILED or FEATURE_DISABLED. The message is shown as is.
+export const getClinicLogo = () =>
+  api.get<{ success: boolean; data: import("./types").ClinicLogo | null }>("/clinics/me/logo");
+
+/** Replaces the current logo. onProgress gets 0–100. */
+export const uploadClinicLogo = (file: File | Blob, fileName: string, onProgress?: (pct: number) => void) => {
+  const fd = new FormData();
+  fd.append("logo", file, fileName);
+  return client
+    .put<{ success: boolean; data: import("./types").ClinicLogo }>("/clinics/me/logo", fd, {
+      headers: { "Content-Type": "multipart/form-data" },
+      onUploadProgress: (e) => {
+        if (onProgress && e.total) onProgress(Math.round((e.loaded / e.total) * 100));
+      },
+    })
+    .then((r) => r.data);
+};
+
+/** Always succeeds, even when there's no logo. */
+export const deleteClinicLogo = () => api.delete<{ success: boolean }>("/clinics/me/logo");
+
 // Per-clinic feature switches (docs/clinic-features-backend-spec.md). Missing keys = on.
 export const getClinicFeatures = () =>
   api.get<{ success: boolean; data: { features: Record<string, boolean>; updatedAt: string | null } }>(
@@ -217,13 +255,13 @@ export const getFollowUpQuote = (appointmentId: string, date: string, doctorId?:
   if (doctorId) q.set("doctorId", doctorId);
   return api.get<{ success: boolean; data: import("./types").FollowUpQuote }>(`/appointments/${appointmentId}/follow-up-quote?${q}`);
 };
-/** Same response and booking errors as createAppointment. fee is for payment roles only (403 otherwise) */
+/** Same response and booking errors as createAppointment. fee only when canEditFee (403 FEE_EDIT_NOT_ALLOWED otherwise) */
 export const createFollowUp = (appointmentId: string, body: import("./types").CreateFollowUpRequest) =>
   api.post<CreateAppointmentResponse>(`/appointments/${appointmentId}/follow-up`, body);
-/** Payment roles only, unpaid tokens only */
 /** Move a waiting / skipped token to another date, session or doctor (clinic users only) */
 export const rescheduleAppointment = (appointmentId: string, body: import("./types").RescheduleRequest) =>
   api.post<{ success: boolean; data: import("./types").RescheduleResult }>(`/appointments/${appointmentId}/reschedule`, body);
+/** canEditFee only (403 FEE_EDIT_NOT_ALLOWED), unpaid tokens only */
 export const updateFollowUpFee = (appointmentId: string, fee: number, reason?: string) =>
   api.patch<{ success: boolean; data: import("./types").PaymentInfo }>(`/appointments/${appointmentId}/follow-up-fee`, { fee, ...(reason ? { reason } : {}) });
 
@@ -333,6 +371,26 @@ export const deleteDoctor = (doctorId: string, medicalCenterId: string) =>
       data: {},
     })
     .then((r) => r.data);
+
+// Disable / enable a doctor in the active clinic (manager only, feature 'doctors.disable')
+export const getDoctorDisablePreview = (doctorId: string) =>
+  api.get<{ success: boolean; data: import("./types").DoctorDisablePreview }>(
+    `/doctors/${doctorId}/medical-center/disable-preview`
+  );
+
+export const setDoctorClinicStatus = (
+  doctorId: string,
+  body: { status: import("./types").DoctorClinicStatus; reason?: string }
+) =>
+  api.patch<{ success: boolean; data: import("./types").DoctorStatusResult }>(
+    `/doctors/${doctorId}/medical-center/status`,
+    body
+  );
+
+export const getDoctorStatusHistory = (doctorId: string) =>
+  api.get<{ success: boolean; data: import("./types").DoctorStatusLog[] }>(
+    `/doctors/${doctorId}/medical-center/status-history`
+  );
 
 export const updateDoctorSchedule = (
   doctorId: string,

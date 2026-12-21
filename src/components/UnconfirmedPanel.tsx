@@ -44,7 +44,7 @@ const FILTER_STATUSES: Record<Filter, UnconfirmedStatus[]> = {
 type RowMode = { kind: 'call' } | { kind: 'cancel'; reason: UnconfirmedCancelReason | null } | { kind: 'move' } | null
 
 const UnconfirmedPanel: FC<UnconfirmedPanelProps> = ({
-  onClose, initialDate, doctorScheduleId, doctorId, title = 'Unconfirmed bookings', onConfirmed, onChanged,
+  onClose, initialDate, doctorScheduleId, doctorId, title = 'Not confirmed bookings', onConfirmed, onChanged,
 }) => {
   const { activeContext } = useAppContext()
   const clinicId = activeContext?.medicalCenter?.id
